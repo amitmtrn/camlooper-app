@@ -90,7 +90,7 @@ enable raises a single UAC prompt to register the driver; that is by design.
 <!-- Newest entries first. -->
 
 ### Auto-approve: the linked phone needs no Accept on the computer
-_Added 2026-11-28 · All (meeting part: Linux) · `src-tauri/src/remote/stream/manager.rs` (`ApprovalPolicy`), `commands.rs`, `src/components/RemoteCard.tsx`, `src/hooks/use-phone-stream.ts` · task 5c, uncommitted_
+_Added 2026-11-28 · All (meeting part: Linux) · `src-tauri/src/remote/stream/manager.rs` (`ApprovalPolicy`), `commands.rs`, `src/components/RemoteCard.tsx`, `src/hooks/use-phone-stream.ts` · task 5c, `5a4318d`_
 
 A new switch on the Phone remote card, **Approve requests from my linked phone
 automatically**, **on by default**. With it on, a request from the linked phone (camera,
@@ -1044,7 +1044,7 @@ builds them).
 <!-- Newest entries first. -->
 
 ### The virtual camera is always listed while CamLooper runs (idle frame)
-_Added 2026-11-28 · Linux · `src-tauri/src/idle_feed.rs`, lease calls in `video_processor.rs`, `camera_capture.rs`, `remote/stream/runner.rs` · task 5c, uncommitted · **not yet run against a real device by a person**_
+_Added 2026-11-28 · Linux · `src-tauri/src/idle_feed.rs`, lease calls in `video_processor.rs`, `camera_capture.rs`, `remote/stream/runner.rs` · task 5c, `5a4318d` · **not yet run against a real device by a person**_
 
 With `exclusive_caps=1` the v4l2loopback device is only a *camera* while something writes to
 it. Until now that was only while a loop played or the phone was live, so a Meet tab opened
@@ -1122,7 +1122,7 @@ CamLooper started from a terminal, **no** video playing, camera switch as you le
   registered, and the macOS extension has its own placeholder.
 
 ### Auto-start: the phone starts watching when a meeting starts on the computer
-_Added 2026-11-28 · Linux · `src-tauri/src/remote/stream/meeting_watch.rs`, `commands.rs` (`watch_for_meetings`), `capture/linux.rs` (restore token), `remote-web/index.html` (`meeting_invite`) · task 5c, uncommitted · **needs the new phone page / a rebuilt CamLooper Remote APK** · **not yet run end to end by a person**_
+_Added 2026-11-28 · Linux · `src-tauri/src/remote/stream/meeting_watch.rs`, `commands.rs` (`watch_for_meetings`), `capture/linux.rs` (restore token), `remote-web/index.html` (`meeting_invite`) · task 5c, `5a4318d` · **needs the new phone page / a rebuilt CamLooper Remote APK** · **not yet run end to end by a person**_
 
 When a meeting app starts recording from the microphone on this computer (Zoom, Teams,
 Webex, Slack, or a browser: Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Firefox),
