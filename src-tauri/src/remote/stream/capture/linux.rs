@@ -11,9 +11,13 @@
 //!   encoder's stdin. The portal session lives as long as the D-Bus connection that made
 //!   it, which is kept with the capture process and dropped with it.
 //!
-//! Nothing here runs unless a meeting session was accepted in the confirm dialog.
+//! Nothing here runs unless a meeting session was accepted: in the confirm dialog, or — for
+//! the linked phone, with "approve automatically" on — by that setting. The portal remembers
+//! what was picked (`persist_mode`, a restore token kept in the app's data directory), so its
+//! picker is shown the first time only; if it cannot restore that, it shows the picker again.
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -33,7 +37,66 @@ const CURSOR_EMBEDDED: u32 = 2;
 /// The portal answers the two calls that show nothing within this long.
 const PORTAL_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub struct LinuxMeetingSource;
+/// `SelectSources.persist_mode`: the choice is kept until the user revokes it.
+const PERSIST_UNTIL_REVOKED: u32 = 2;
+/// The ScreenCast portal knows `persist_mode` / `restore_token` from this version on.
+const PERSIST_SINCE_VERSION: u32 = 4;
+/// A restore token is an opaque string (a UUID, in practice).
+const MAX_RESTORE_TOKEN: usize = 512;
+
+#[derive(Default)]
+pub struct LinuxMeetingSource {
+    /// Where the portal's restore token is kept between sessions and runs: with it the
+    /// portal starts the capture of what was picked last time without showing its picker
+    /// (a meeting that shares itself with the phone must not need a click here). `None`:
+    /// nothing is remembered and the picker is shown every time.
+    restore_token: Option<PathBuf>,
+}
+
+impl LinuxMeetingSource {
+    pub fn new(restore_token: Option<PathBuf>) -> Self {
+        Self { restore_token }
+    }
+}
+
+/// A token as it may be handed to the portal: one line of printable ASCII, not too long.
+pub fn clean_restore_token(raw: &str) -> Option<String> {
+    let token = raw.trim();
+    (!token.is_empty() && token.len() <= MAX_RESTORE_TOKEN && token.chars().all(|c| c.is_ascii_graphic())).then(|| token.to_string())
+}
+
+fn read_restore_token(path: &Path) -> Option<String> {
+    clean_restore_token(&std::fs::read_to_string(path).ok()?)
+}
+
+/// Keep `token` for the next session (owner-only: it lets its holder capture the screen
+/// without the picker), or forget the old one when the portal gave none — a token is good
+/// for one use.
+fn store_restore_token(path: &Path, token: Option<&str>) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(token) = token.and_then(clean_restore_token) else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Written to a new file and moved into place: never a half-written token, and never
+    // through a link someone put where the token goes.
+    let tmp = path.with_extension("token.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, token.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("phone stream: could not remember the shared window ({e}); the picker will be shown again next time");
+    }
+}
 
 impl MeetingSource for LinuxMeetingSource {
     fn audio(&self) -> BoxFuture<'_, Result<MediaInput>> {
@@ -47,7 +110,7 @@ impl MeetingSource for LinuxMeetingSource {
 
     fn video(&self) -> BoxFuture<'_, Result<Option<MediaInput>>> {
         Box::pin(async {
-            let Some(stream) = pick_window().await? else { return Ok(None) };
+            let Some(stream) = pick_window(self.restore_token.as_deref()).await? else { return Ok(None) };
             window_input(stream).map(Some)
         })
     }
@@ -194,7 +257,12 @@ async fn screencast(conn: &zbus::Connection) -> Result<zbus::Proxy<'static>> {
 
 /// The part of the handshake that shows nothing: a portal session that is told what may be
 /// picked (one window or screen). `Ok(None)`: refused as a cancel. Returns the session path.
-async fn prepare_session(conn: &zbus::Connection, portal: &zbus::Proxy<'_>) -> Result<Option<String>> {
+///
+/// `persist`: ask the portal to remember what is picked (`Some`), and to restore what was
+/// picked last time if a token from then is given (`Some(Some(token))`). A portal too old to
+/// know about that is simply not told; a token it no longer honours makes it show its
+/// picker, as if there had been none.
+async fn prepare_session(conn: &zbus::Connection, portal: &zbus::Proxy<'_>, persist: Option<Option<&str>>) -> Result<Option<String>> {
     let handle = token("r");
     let session_token = token("s");
     let options: HashMap<&str, Value<'_>> =
@@ -220,17 +288,36 @@ async fn prepare_session(conn: &zbus::Connection, portal: &zbus::Proxy<'_>) -> R
     if cursor_modes & CURSOR_EMBEDDED != 0 {
         options.insert("cursor_mode", Value::from(CURSOR_EMBEDDED));
     }
+    if let Some(token) = persist {
+        let version: u32 = portal.get_property("version").await.unwrap_or(0);
+        if version >= PERSIST_SINCE_VERSION {
+            options.insert("persist_mode", Value::from(PERSIST_UNTIL_REVOKED));
+            if let Some(token) = token {
+                options.insert("restore_token", Value::from(token));
+            }
+        }
+    }
     if request(conn, portal, &handle, "SelectSources", &(&session_path, options), Some(PORTAL_CALL_TIMEOUT)).await?.is_none() {
         return Ok(None);
     }
     Ok(Some(session))
 }
 
-/// Show the system's window/screen picker. `Ok(None)`: the user cancelled it.
-pub async fn pick_window() -> Result<Option<PortalStream>> {
+/// Show the system's window/screen picker — or, when `token_file` holds the portal's token
+/// from last time and the portal still honours it, start capturing what was picked then
+/// without showing anything. `Ok(None)`: the user cancelled the picker.
+///
+/// The token is single-use: the one the portal answers with replaces it. A cancelled picker
+/// leaves the stored one alone (cancelling means "no picture this time", not "forget").
+pub async fn pick_window(token_file: Option<&Path>) -> Result<Option<PortalStream>> {
     let conn = zbus::Connection::session().await.context("no session bus")?;
     let portal = screencast(&conn).await?;
-    let Some(session) = prepare_session(&conn, &portal).await? else { return Ok(None) };
+    let saved = token_file.and_then(read_restore_token);
+    if saved.is_some() {
+        eprintln!("phone stream: asking the system to share the window picked last time");
+    }
+    let persist = token_file.map(|_| saved.as_deref());
+    let Some(session) = prepare_session(&conn, &portal, persist).await? else { return Ok(None) };
     let session = ObjectPath::try_from(session.as_str()).map_err(|_| anyhow!("the screen sharing portal gave an unusable session"))?;
 
     // This is the call that shows the picker; it takes as long as the user takes.
@@ -239,6 +326,13 @@ pub async fn pick_window() -> Result<Option<PortalStream>> {
     let Some(started) = request(&conn, &portal, &handle, "Start", &(&session, "", options), None).await? else {
         return Ok(None);
     };
+    if let Some(path) = token_file {
+        let next = match started.get("restore_token").map(|v| &**v) {
+            Some(Value::Str(token)) => Some(token.to_string()),
+            _ => None,
+        };
+        store_restore_token(path, next.as_deref());
+    }
     let node = started.get("streams").and_then(|v| first_node(v)).ok_or_else(|| anyhow!("the screen sharing portal gave no stream"))?;
 
     let options: HashMap<&str, Value<'_>> = HashMap::new();
@@ -290,6 +384,30 @@ mod tests {
         assert_eq!(first_node(&Value::Array(empty)), None);
     }
 
+    #[test]
+    fn the_restore_token_is_kept_owner_only_replaced_and_forgotten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("meeting-screencast.token");
+        assert_eq!(read_restore_token(&path), None);
+        store_restore_token(&path, Some("3f2c9d0e-aaaa-bbbb-cccc-0123456789ab"));
+        assert_eq!(read_restore_token(&path).as_deref(), Some("3f2c9d0e-aaaa-bbbb-cccc-0123456789ab"));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // The portal hands out a new one with every start: it replaces the old.
+        store_restore_token(&path, Some("next-token\n"));
+        assert_eq!(read_restore_token(&path).as_deref(), Some("next-token"));
+        assert!(!path.with_extension("token.tmp").exists());
+        // No token in the answer (the portal does not persist): the used one is gone.
+        store_restore_token(&path, None);
+        assert!(!path.exists());
+        // Nothing but one line of printable ASCII is ever handed to the portal.
+        for bad in ["", "  \n", "two words", "line\nbreak", "caf\u{e9}", &"x".repeat(MAX_RESTORE_TOKEN + 1)] {
+            assert_eq!(clean_restore_token(bad), None, "{bad:?}");
+            store_restore_token(&path, Some(bad));
+            assert!(!path.exists(), "{bad:?}");
+        }
+    }
+
     /// The silent half of the portal handshake against the real portal of this desktop:
     /// `CreateSession` and `SelectSources` answer through their request objects and show
     /// nothing. (`Start` is the call that opens the picker; that one needs a person and is
@@ -300,7 +418,8 @@ mod tests {
     async fn a_portal_session_is_created_and_told_what_may_be_picked() {
         let conn = zbus::Connection::session().await.expect("session bus");
         let portal = screencast(&conn).await.expect("ScreenCast portal");
-        let session = prepare_session(&conn, &portal).await.expect("handshake").expect("not cancelled");
+        // With persistence asked for (and no token to restore): still silent.
+        let session = prepare_session(&conn, &portal, Some(None)).await.expect("handshake").expect("not cancelled");
         assert!(session.starts_with("/org/freedesktop/portal/desktop/session/"), "{session}");
         assert!(session.contains("camlooper_s_"), "{session}");
     }

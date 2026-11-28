@@ -196,6 +196,11 @@
       "meet": "Google Meet",
       "generic": "video"
     },
+    "autoApprove": {
+      "label": "Approve requests from my linked phone automatically",
+      "desc": "Your linked phone can start its camera, record a loop, send a video or watch the meeting without you clicking Accept here. A banner with a Stop button shows for as long as it is on.",
+      "meetingHint": "When a meeting starts on this computer, your phone starts watching it by itself if CamLooper Remote is open on it."
+    },
     "autoJoin": {
       "label": "Join meetings automatically",
       "desc": "Opens the meeting in a separate {{browser}} window that CamLooper controls, allows the camera and microphone, and clicks Join for you.",
@@ -239,6 +244,7 @@
     "expired": "That request has already expired. Tap Start streaming on your phone again.",
     "offline": "CamLooper isn't connected to the phone service right now. Try again in a moment.",
     "stoppedByPhone": "Phone stopped streaming.",
+    "autoApproved": "{{phone}} was approved automatically. You can turn this off under Phone remote.",
     "stopFailed": "Couldn't stop the phone camera. Try again, or quit CamLooper.",
     "controlsLocked": "Your phone is using the CamLooper camera. Stop the phone camera to use these controls.",
     "file": {

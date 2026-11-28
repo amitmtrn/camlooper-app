@@ -401,7 +401,52 @@ export function parsePhoneVideoLoaded(payload: unknown): PhoneVideoLoaded | null
   };
 }
 
+/**
+ * "Approve requests from my linked phone automatically" (Phone remote card). On unless the
+ * user turned it off; kept in localStorage like auto-join, and pushed to the backend — which
+ * is what decides — when the window loads and on every change. Until the first push the
+ * backend asks, so a window that never loads can never approve anything.
+ */
+const AUTO_APPROVE_KEY = "camlooper.autoApprove";
+
+export function readAutoApprove(storage: Pick<Storage, "getItem"> | null = safeLocalStorage()): boolean {
+  try {
+    // Only an explicit "false" turns it off: the default is on.
+    return storage?.getItem(AUTO_APPROVE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function safeLocalStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function useAutoApprove() {
+  const [autoApprove, setState] = useState(() => readAutoApprove());
+  useEffect(() => {
+    invoke("remote_stream_set_auto_approve", { enabled: autoApprove }).catch((err) =>
+      console.error("phone stream: could not set auto-approve:", err),
+    );
+  }, [autoApprove]);
+  const setAutoApprove = useCallback((enabled: boolean) => {
+    setState(enabled);
+    try {
+      localStorage.setItem(AUTO_APPROVE_KEY, String(enabled));
+    } catch {
+      /* preference simply won't persist */
+    }
+  }, []);
+  return { autoApprove, setAutoApprove };
+}
+
 export interface PhoneStreamCallbacks {
+  /** A request from the linked phone was accepted without the dialog (auto-approve). */
+  onAutoApproved?: (deviceName: string | null, mode: PhoneStreamMode) => void;
   /** The phone ended a session that was up. `mode` says which kind. */
   onStoppedByPhone?: (mode: PhoneStreamMode) => void;
   onStopFailed?: () => void;
@@ -490,6 +535,14 @@ export function usePhoneStream(options: PhoneStreamCallbacks = {}) {
         listen<PhoneStreamStatus>("remote://stream-status", (e) => applyStatus(e.payload)),
         listen("app://shown", () => void refresh()),
         listen("remote://stream-stop-failed", () => callbacks.current.onStopFailed?.()),
+        listen<{ deviceName?: unknown; mode?: unknown } | null>("remote://stream-auto-approved", (e) => {
+          const name = typeof e.payload?.deviceName === "string" ? e.payload.deviceName : null;
+          const mode = e.payload?.mode;
+          callbacks.current.onAutoApproved?.(
+            name,
+            mode === "file" || mode === "record" || mode === "meeting" ? mode : "live",
+          );
+        }),
         listen<unknown>("remote://phone-video-loaded", (e) => {
           const loaded = parsePhoneVideoLoaded(e.payload);
           if (loaded) callbacks.current.onPhoneVideoLoaded?.(loaded.video, loaded.playing);

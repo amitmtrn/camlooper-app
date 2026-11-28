@@ -89,6 +89,76 @@ enable raises a single UAC prompt to register the driver; that is by design.
 
 <!-- Newest entries first. -->
 
+### Auto-approve: the linked phone needs no Accept on the computer
+_Added 2026-11-28 · All (meeting part: Linux) · `src-tauri/src/remote/stream/manager.rs` (`ApprovalPolicy`), `commands.rs`, `src/components/RemoteCard.tsx`, `src/hooks/use-phone-stream.ts` · task 5c, uncommitted_
+
+A new switch on the Phone remote card, **Approve requests from my linked phone
+automatically**, **on by default**. With it on, a request from the linked phone (camera,
+Record a loop, a video file, Watch the meeting) starts at once: no "Use your phone as the
+camera?" dialog, no 1.2 s wait on Accept, and the window is not raised. The coloured banner
+at the top of the window with its **Stop** / **Cancel** / **Stop sharing** button is the
+notice, plus one toast. With the switch off, everything is as before.
+
+**Already automated, don't repeat by hand:** `cd src-tauri && cargo test --lib
+remote::stream::manager` — linked + on skips `requested` and goes to connecting / live
+(the published states are recorded and must never contain `requested`); every mode; more
+starts per minute than the dialog's limit; linked + off still asks; no linked phone is
+refused whatever the setting; the switch is read per request. `cargo test --tests` (the 3b
+record / live / file loopback tests) is unchanged and green.
+
+**Setup:** CamLooper started **from a terminal** (the log lines below go to stderr), linked
+to a phone, phone and computer on the same Wi-Fi. A video looping on the virtual camera.
+
+**Steps:**
+1. Open **Advanced → Phone remote**. Read the row under "Start at login".
+2. Hide the CamLooper window behind another window (do not close it). On the phone tap
+   **Start streaming**.
+3. Bring the CamLooper window forward and look at its top edge and at the toasts.
+4. Click **Stop** in the red banner.
+5. On the phone tap **Record a loop**, record 5 seconds, tap **Stop**.
+6. Switch **Approve requests from my linked phone automatically** off. On the phone tap
+   **Start streaming**.
+7. Click **Decline**. Switch it back on. Quit CamLooper from the tray, start it again,
+   open **Advanced → Phone remote**.
+8. Read the terminal CamLooper was started from.
+
+**Expected:**
+- Step 1: the switch **Approve requests from my linked phone automatically** is shown and
+  **on**, with the text "Your linked phone can start its camera, record a loop, send a video
+  or watch the meeting without you clicking Accept here. A banner with a Stop button shows
+  for as long as it is on." (Linux adds a line about meetings.)
+- Step 2: the phone goes to **Live** within a few seconds. **No dialog** appears on the
+  computer and the CamLooper window does **not** come to the front or flash in the taskbar.
+- Step 3: the red banner **Phone camera live · <phone> · 1280×720 · …** with a **Stop**
+  button, and a toast "<phone> was approved automatically. You can turn this off under
+  Phone remote."
+- Step 4: the phone says the computer stopped the stream; the loop is back on the camera.
+- Step 5: banner "Recording a loop from <phone> — 0:0x" with **Cancel**, then "Preparing
+  loop…", then the take loops. No dialog at any point.
+- Step 6: the old dialog "Use your phone as the camera?" with the countdown, Accept greyed
+  for about a second.
+- Step 7: after the restart the switch is **on** (the choice is remembered; had you left it
+  off it would be off).
+- Terminal: `phone stream: auto-approve for the linked phone is on` once at start (and
+  again on every change), and per request
+  `phone stream: <phone> asks to stream its camera: approved automatically`.
+
+**Known gotchas:**
+- For about a second after launch (until the window has loaded and told the backend the
+  setting) a request is still asked about. That is deliberate: asking is the answer that can
+  never be wrong.
+- The setting is per computer (kept in the window's local storage, like "Join meetings
+  automatically"), not per phone: after **Unlink** and linking another phone it still
+  applies. Unlinked, nothing can ask at all — CamLooper has no connection.
+- A second request while a session is up is still answered "busy"; auto-approve never
+  stacks sessions.
+- **Security trade-off, by design:** the dialog was the only check that a request really
+  comes from your phone and not from someone who controls the relay or stole the phone's
+  ticket (`docs/remote-protocol.md`, "the offer is not authenticated end to end"). With the
+  switch on, such a party could start a session unasked — including, on Linux, hearing and
+  seeing a meeting. The banner, the toast and the tray are then the only signal. Switch it
+  off on a computer where that matters.
+
 ### Watch the meeting on the phone: the button, the reminder, and computers that cannot share yet (remote v2, phase 5)
 _Added 2026-11-28 · All (phone page; the sharing computer must be Linux for now) · `remote-web/index.html`, `src-tauri/src/remote/stream/manager.rs` · `f3a6631`_
 
@@ -139,7 +209,7 @@ disabled; with Quality set to 480 a take is still the 720 preset, sent with
 failed, cancelled-on-the-computer, declined / busy / timeout / unsupported messages; Stop
 loop / Play loop afterwards. What is left for eyes is below.
 
-**Setup:** a build of this branch on the computer (desktop and phone page must both be 3b),
+**Setup:** _First turn off **Approve requests from my linked phone automatically** (Advanced → Phone remote; it is on by default since task 5c): the steps below go through the Accept dialog, which is only shown with that switch off._ a build of this branch on the computer (desktop and phone page must both be 3b),
 the virtual camera on, a phone linked (see "Phone remote: linking with a code"), both on the
 same Wi-Fi. A camera viewer on the computer (Zoom's video preview, or `ffplay /dev/video10`
 on Linux).
@@ -316,7 +386,7 @@ The two real halves together, without the app's window, are covered on Linux by 
 CLI (see "Headless CLI: loop a video from the phone" under Linux). What is left for the steps
 below is the app's own window and dialogs.
 
-**Setup:** a build of this branch on the computer with a phone already linked (see "Phone
+**Setup:** _First turn off **Approve requests from my linked phone automatically** (Advanced → Phone remote; it is on by default since task 5c): the steps below go through the Accept dialog, which is only shown with that switch off._ a build of this branch on the computer with a phone already linked (see "Phone
 remote: linking with a code"); phone and computer on the same Wi-Fi; the phone page open in
 Android Chrome (or the Android wrapper app). On the phone: one normal video of 20–100 MB
 (MP4), and one larger than 300 MB. A video already looping in CamLooper, and a meeting app's
@@ -791,7 +861,7 @@ points at the firewall. The dialog, banner, stop and tray behaviour are the Linu
 "Phone camera stream into v4l2…" (part A) — run those steps on Windows too; this entry only
 covers what differs.
 
-**Setup:** a Windows build installed (see
+**Setup:** _First turn off **Approve requests from my linked phone automatically** (Advanced → Phone remote; it is on by default since task 5c): the steps below go through the Accept dialog, which is only shown with that switch off._ a Windows build installed (see
 [`../manual-testing/VIRTUALBOX_WINDOWS_TESTING.md`](../manual-testing/VIRTUALBOX_WINDOWS_TESTING.md);
 in VirtualBox the VM needs a **bridged** adapter so the phone can reach it — with NAT the
 connection can never succeed), a phone linked under **Advanced → Phone remote**, phone and
@@ -973,6 +1043,178 @@ builds them).
 
 <!-- Newest entries first. -->
 
+### The virtual camera is always listed while CamLooper runs (idle frame)
+_Added 2026-11-28 · Linux · `src-tauri/src/idle_feed.rs`, lease calls in `video_processor.rs`, `camera_capture.rs`, `remote/stream/runner.rs` · task 5c, uncommitted · **not yet run against a real device by a person**_
+
+With `exclusive_caps=1` the v4l2loopback device is only a *camera* while something writes to
+it. Until now that was only while a loop played or the phone was live, so a Meet tab opened
+first did not list "CamLooper Virtual Camera" at all. Now, whenever nothing else writes,
+CamLooper writes one still slate frame 5 times a second, so the camera is listed for as long
+as the app runs. A loop, the in-app camera or the phone take the device over (the idle
+writer closes it first — the driver allows one writer) and the idle frame comes back when
+they end.
+
+**Already automated, don't repeat by hand:** `cd src-tauri && cargo test --lib idle_feed`
+(against a fake device: rate, one open for many frames, a lease closes the device before it
+returns and nothing is written or opened while a pipeline holds it, back within 600 ms,
+retry while busy / missing, reopen on a new resolution, the device is found by card label in
+sysfs). **Nothing automated opens the real `/dev/videoN`**: steps 2–9 are the only check of
+the real driver, and they were not run when this was written (the developer's camera was in
+use in a call).
+
+**Setup:** the deb/rpm install (module options from
+`/etc/modprobe.d/camlooper-v4l2loopback.conf`), module loaded (`ls /sys/module/v4l2loopback`;
+if not, click **Start camera** once). `v4l2-ctl` (`v4l-utils`). Chrome. A test video.
+CamLooper started from a terminal, **no** video playing, camera switch as you left it.
+
+**Steps:**
+1. Before starting CamLooper: `v4l2-ctl -d /dev/video0 --all | grep -A5 "Device Caps"` and
+   `cat /sys/devices/virtual/video4linux/video0/state`.
+2. Start CamLooper. Do not load a video. Repeat the two commands.
+3. Open `https://meet.google.com/new` (or `chrome://settings/content/camera`) in Chrome and
+   open the camera list. Pick **CamLooper Virtual Camera**.
+4. Look at the self view.
+5. In CamLooper load the video and press play. Watch the self view while it starts.
+6. Stop the video. Watch the self view for 10 seconds.
+7. On the phone tap **Start streaming** (auto-approve on), wait for Live, tap **Stop**.
+8. `top -H -p "$(pgrep -x camlooper)"` for 20 s with nothing playing; find the thread named
+   `camlooper-idle-`.
+9. Quit CamLooper from the tray. Repeat the two commands of step 1.
+
+**Expected:**
+- Step 1: `Device Caps` lists **Video Output**, no "Video Capture"; state `output`. (If
+  another program is writing to the device it already says capture.)
+- Step 2: within 2 s the terminal says
+  `idle camera feed: holding the virtual camera open (1280x720, 5 fps)`; `Device Caps` now
+  lists **Video Capture**; state `capture`.
+- Step 3: "CamLooper Virtual Camera" is in Chrome's list **without any video playing**.
+- Step 4: a dark blue-grey slate, slightly lighter at the top. Not black, not frozen
+  garbage, not "camera failed".
+- Step 5: the slate is replaced by the video within about a second, at the video's normal
+  smoothness (30 fps; the idle writer is closed while the loop plays — the terminal shows
+  no `idle camera feed` line while it plays).
+- Step 6: the last video frame stays for a moment, then the slate is back within ~1 s; the
+  terminal prints the `holding the virtual camera open` line again. Meet does **not** show
+  "camera failed" and the camera stays selected.
+- Step 7: slate → phone picture → slate (or → the loop, if one was playing before).
+- Step 8: the `camlooper-idle-` thread shows 0.0–0.3 % CPU. (Measured cost of the write
+  itself: 0.23 ms per 1280×720 frame in a debug build, i.e. about 0.1 % of one core at
+  5 fps — `cargo test --lib idle_feed::tests::cost -- --ignored --nocapture`.)
+- Step 9: back to **Video Output** / `output`: the camera disappears from the list of a
+  browser that is opened afterwards.
+
+**Known gotchas:**
+- Meet/Chrome keeps the camera it used last. If the tile shows another camera, pick
+  **CamLooper Virtual Camera** once under Meet → Settings → Video; it is remembered. Nothing
+  here makes CamLooper the *first* camera in the list: that order is the kernel's device
+  numbering, and there is no clean way to change it from an app.
+- When a loop or the phone takes over there is a gap of a few hundred milliseconds in which
+  nobody writes (ffmpeg starting). A browser that already has the camera open keeps it and
+  shows the previous frame; a browser that *enumerates cameras in exactly that moment* does
+  not see CamLooper until the next look. This is the driver's one-writer rule, not a bug.
+- The module is never loaded by the idle writer (no polkit prompt at launch). On a machine
+  where it is not loaded at boot, the camera is listed from the first **Start camera** on.
+- Changing **Advanced → Resolution** with nothing playing reopens the device at the new
+  size; an app that has the camera open at the old size keeps the old size until it reopens.
+- `CAMLOOPER_NO_IDLE_FEED=1 camlooper` turns the idle writer off (the old behaviour), for
+  comparing or for running a second build next to the installed one.
+- Windows and macOS are unchanged and need nothing: softcam is listed whenever it is
+  registered, and the macOS extension has its own placeholder.
+
+### Auto-start: the phone starts watching when a meeting starts on the computer
+_Added 2026-11-28 · Linux · `src-tauri/src/remote/stream/meeting_watch.rs`, `commands.rs` (`watch_for_meetings`), `capture/linux.rs` (restore token), `remote-web/index.html` (`meeting_invite`) · task 5c, uncommitted · **needs the new phone page / a rebuilt CamLooper Remote APK** · **not yet run end to end by a person**_
+
+When a meeting app starts recording from the microphone on this computer (Zoom, Teams,
+Webex, Slack, or a browser: Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Firefox),
+CamLooper asks the linked phone to start watching (`meeting_invite`). The phone page, if it
+is open and free, answers as if **Watch the meeting → Continue** had been tapped; with
+auto-approve on the computer accepts by itself. If the phone app is in the background when
+the invite arrives, the watch starts when you bring it to the front (the invite is kept).
+If the app was fully closed, opening it while the meeting is still on gets a new invite.
+When the meeting ends, the watch that was started this way is stopped. The window picked
+for the picture is remembered by the system (portal restore token), so the picker appears
+the first time only.
+
+**Already automated, don't repeat by hand:** `cargo test --lib meeting_watch` (the
+detector: start after 2 polls, end after 5, one invite per meeting, an invite when the phone
+comes online mid-meeting, none after a watch was stopped, none without auto-approve, a
+hand-started watch is not stopped; `pactl` output parsing; our own capture is never a
+meeting), `cargo test --lib remote::stream::manager` (the invite is only sent when free; the
+phone's answer is auto-approved), `cargo test --lib capture::linux` (the token file: 0600,
+replaced, forgotten, sanitised), `node remote-web/dev/smoke-meeting.mjs` (the phone page
+starts on an invite without a tap, never twice, never over another session, and a hidden
+page starts the watch when it is visible again). `cargo test
+--lib -- --ignored a_portal this_desktop` runs the silent half of the portal handshake with
+`persist_mode` and lists this desktop's recording streams.
+
+**Setup:** as for "Share the meeting with the phone" below, plus: auto-approve **on**; the
+phone running a CamLooper Remote build that contains this change (the page from this tree
+via `remote-web/dev/start-phone-tunnel.sh`, or a rebuilt APK — the installed app from before
+this change ignores the invite); the phone app **open and on its home screen**; CamLooper
+started from a terminal; `pactl` installed (`pactl list source-outputs` runs).
+
+**Steps:**
+1. With no call anywhere, look at the phone for 15 s.
+2. On the computer join a Google Meet call in Chrome (your own `meet.google.com/new` is
+   enough) with the microphone allowed.
+3. The first time: the system's screen sharing dialog appears on the computer by itself.
+   Pick the **whole screen** (not a window) and confirm. If the dialog has a "remember" /
+   "allow restoring" checkbox, leave it on.
+4. Look at the phone and at the top of the CamLooper window.
+5. On the phone tap **Stop**. Wait 30 s.
+6. Leave the Meet call. Wait 20 s. Join a call again.
+7. Tap **Stop** on the phone, close the phone app completely, leave the call, wait 20 s.
+   Join a call again **with the phone app still closed**, wait 15 s, then open the app.
+8. Leave the call and look at the phone and the terminal for 20 s.
+9. `ls -l ~/.local/share/com.camlooper.app/meeting-screencast.token`
+
+**Expected:**
+- Step 1: nothing starts. No log line.
+- Step 2: within about 6–10 s the terminal says `meeting watch: a meeting started on this
+  computer` and `meeting watch: asked the phone to start watching the meeting`, then
+  `phone stream: <phone> asks to hear and see the meeting: approved automatically`.
+- Step 4: the phone is on its Stream screen, **Live**, playing the call's sound (and the
+  screen, once picked) — **no tap on either device**. CamLooper shows the banner **Sharing
+  the meeting with <phone> · sound and a window** with **Stop sharing**.
+- Step 5: the watch ends and is **not** started again while this call lasts.
+- Step 6: `meeting watch: a meeting ended on this computer` about 15 s after leaving; on the
+  second join the phone starts watching again, and this time **no picker appears**: the
+  terminal says `phone stream: asking the system to share the window picked last time`.
+- Step 7: nothing happens while the app is closed; within about 5 s of opening it the
+  phone is watching (the invite is sent when the phone comes online during a meeting).
+- Step 8: `meeting watch: the meeting ended; stopping the watch it started`; the phone
+  returns to its home screen with "Sharing the meeting was stopped on the computer."
+- Step 9: the file exists, mode `-rw-------`.
+
+**Known gotchas — the trade-off of detecting by microphone:**
+- **False start:** any tab that uses the microphone in one of the listed browsers (voice
+  typing, a recorder site, a mic test) looks like a meeting, and the phone starts hearing
+  what the computer plays. The banner with **Stop sharing** is up the whole time, and a
+  stopped watch is not restarted for that "meeting". Turn auto-approve off to never
+  auto-start.
+- **Missed meeting:** a call in a program not on the list, or one joined with the browser's
+  microphone permission denied, is not seen. **Watch the meeting** on the phone still works.
+- **The phone app must be open.** A closed app has no connection; the invite is sent when it
+  comes online (up to 4 per meeting). The alternative that was *not* built — the phone
+  starting to watch whenever its app is opened — would never miss a meeting once the phone
+  is opened, but would play the computer's sound on the phone outside meetings too; the
+  detector was reliable enough in the unit tests to prefer it. It has not been tried on a
+  real Zoom / Teams desktop client yet: if `pactl list source-outputs` shows such a client
+  under a name that is not on the list, the list is `MEETING_APPS` in `meeting_watch.rs`.
+- **In a mobile browser** (not the app) the sound may start muted with "Tap Unmute the
+  meeting to hear it": browsers do not let a page start sound without a tap. The Android app
+  allows it.
+- **The picker again:** the system can only restore what still exists. A picked *window*
+  that was closed since brings the picker back; a picked *screen* restores reliably. If the
+  picker is cancelled or ignored, the watch is sound only, as before.
+- A watch that **breaks** during the call (the phone leaves the Wi-Fi; the computer shows
+  "Sharing the meeting stopped.") is offered again when the phone is back online. One that
+  was **stopped** — on the phone, in the banner, or by closing the phone's page, which sends
+  a stop — is not: tap **Watch the meeting**.
+- Ending is 15 s late by design (a rejoin or a device switch must not end the watch).
+- A watch started by hand on the phone is never stopped by the detector.
+- Windows and macOS: no meeting sharing yet, so nothing is detected or invited there.
+
 ### Share the meeting with the phone: sound and a picked window (remote v2, phase 5)
 _Added 2026-11-28 · Linux (KDE Plasma / Wayland first) · `src-tauri/src/remote/stream/meeting.rs`, `capture/linux.rs`, `rtc.rs`, `remote-web/index.html`, `src/components/PhoneStream.tsx` · `f3a6631`_
 
@@ -989,7 +1231,7 @@ test pattern instead of a capture). **What none of them can do is answer the sys
 picker** — steps 3–8 below are the only check of the real capture, and they have not been run
 by a person yet.
 
-**Setup:** a Linux desktop with PipeWire, `xdg-desktop-portal` (+ the KDE or GNOME backend),
+**Setup:** _First turn off **Approve requests from my linked phone automatically** (Advanced → Phone remote; it is on by default since task 5c): the steps below go through the Accept dialog, which is only shown with that switch off._ a Linux desktop with PipeWire, `xdg-desktop-portal` (+ the KDE or GNOME backend),
 `gst-launch-1.0` with the PipeWire plugin (`gst-inspect-1.0 pipewiresrc` prints a factory),
 and an `ffmpeg` with libx264 and libopus (`ffmpeg -encoders | grep -E "libx264|libopus"`).
 CamLooper running and linked to the phone; phone and computer on the same Wi-Fi. Something
@@ -1281,7 +1523,7 @@ no error) and junk datagrams sent at the receiver's ports. Part A covers what ne
 
 #### Part A — in the app
 
-**Setup:**
+**Setup:** _First turn off **Approve requests from my linked phone automatically** (Advanced → Phone remote; it is on by default since task 5c): the steps below go through the Accept dialog, which is only shown with that switch off._ 
 - A dev build of the app (`npm run tauri:dev`) or an installed build, v4l2loopback loaded as
   in part B's setup, and a phone linked under **Advanced → Phone remote** (the card says
   "Linked with <phone>").

@@ -10,6 +10,9 @@
 //! * `remote://stream-request` — [`StreamRequest`] and `remote://stream-request-dismissed` —
 //!   `{sessionId}`: informational (logging); the UI must not depend on their order relative
 //!   to the status events, which travel through a separate task.
+//! * `remote://stream-auto-approved` — [`StreamRequest`]: a request from the linked phone was
+//!   accepted without the dialog (the "approve automatically" setting). Informational, like
+//!   the two above: the banner comes from the status.
 //! * `remote://stream-stop-failed` — error code: the tray's "Stop phone camera" failed.
 //! * `remote://phone-video-loaded` — `{video: VideoInfo, playing}`: a video received from the
 //!   phone was loaded. `playing: true`: it is looping. `playing: false`: it is loaded but
@@ -31,6 +34,7 @@
 //! `looping` | `failed`) — see `machine.rs`. A recorded take that loops is announced with
 //! the same `remote://phone-video-loaded` as a received file.
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,7 +47,7 @@ use super::file_receive::{FileDeps, LoopPlayer, PhoneVideoStore};
 use super::handoff::AppCamera;
 use super::loop_engine::{EngineLoop, LoopHost, VideoInfo};
 use super::machine::{Phase, StreamRequest, StreamStatus};
-use super::manager::{DecisionSink, LoopDeps, StreamManager};
+use super::manager::{approval_for, Approval, ApprovalPolicy, DecisionSink, LoopDeps, StreamManager};
 use super::runner::{IceSource, SessionDeps};
 use super::signal::{OutboundFrame, StopReason, StreamMode};
 
@@ -118,6 +122,35 @@ impl DecisionSink for UiDecisions {
         crate::tray::clear_attention(&self.0);
         let _ = self.0.emit("remote://stream-request-dismissed", serde_json::json!({ "sessionId": session_id }));
     }
+    fn auto_accepted(&self, req: &StreamRequest) {
+        // No dialog and no raised window: the banner (status `connecting` / `live`, with
+        // its Stop) is the notice, and this event lets the window add a line about why
+        // nobody was asked.
+        let _ = self.0.emit("remote://stream-auto-approved", req);
+    }
+}
+
+/// "Approve requests from my linked phone automatically" (Phone remote card; on by default).
+/// The window owns the preference (localStorage, like auto-join) and pushes it here when it
+/// loads and whenever it changes. Until it has — the first moments after launch — requests
+/// are asked about: the dialog is the answer that can never be wrong.
+static AUTO_APPROVE: AtomicU8 = AtomicU8::new(AUTO_APPROVE_UNKNOWN);
+const AUTO_APPROVE_UNKNOWN: u8 = 0;
+const AUTO_APPROVE_ON: u8 = 1;
+const AUTO_APPROVE_OFF: u8 = 2;
+
+/// Whether requests from the linked phone are accepted without the confirm dialog.
+pub fn auto_approve_enabled() -> bool {
+    AUTO_APPROVE.load(Ordering::SeqCst) == AUTO_APPROVE_ON
+}
+
+/// The app's [`ApprovalPolicy`]: see [`approval_for`].
+struct AppApproval;
+
+impl ApprovalPolicy for AppApproval {
+    fn decide(&self, _req: &StreamRequest) -> Approval {
+        approval_for(crate::remote::client::current_pairing().is_some(), auto_approve_enabled())
+    }
 }
 
 /// STUN from `/v1/ice-servers` for the current pairing; the first `stun:` URL, resolved.
@@ -178,11 +211,17 @@ pub(crate) fn install(app: AppHandle) -> (StreamManager, mpsc::UnboundedReceiver
     deps.files = store.clone().map(|store| FileDeps::new(store, player.clone()));
     // Meeting sessions: this computer's sound and a picked window, where the platform has
     // a capture source (Linux). Elsewhere `meeting` is not offered to the phone.
-    deps.meeting = super::meeting::default_source();
-    let (manager, outbound) = StreamManager::spawn_with_loop(
+    // The window picked for a meeting is remembered here, so the system's picker is shown
+    // the first time only (Linux; see capture/linux.rs).
+    let restore_token = app.path().app_data_dir().ok().map(|dir| dir.join("meeting-screencast.token"));
+    deps.meeting = super::meeting::default_source(restore_token);
+    #[cfg(target_os = "linux")]
+    let manager_takes_meeting = deps.meeting.is_some();
+    let (manager, outbound) = StreamManager::spawn_with_policy(
         Arc::new(Arc::new(deps)),
         Arc::new(UiDecisions(app.clone())),
         LoopDeps { player, store },
+        Arc::new(AppApproval),
     );
     let mut status = manager.subscribe();
     tokio::spawn(async move {
@@ -193,7 +232,88 @@ pub(crate) fn install(app: AppHandle) -> (StreamManager, mpsc::UnboundedReceiver
         }
     });
     let _ = MANAGER.set(manager.clone());
+    #[cfg(target_os = "linux")]
+    if manager_takes_meeting {
+        tokio::spawn(watch_for_meetings(manager.clone()));
+    }
     (manager, outbound)
+}
+
+/// CamLooper's own meeting browser reported `joined` (see `crate::meeting`): a meeting is on
+/// for the next little while, until the browser's microphone stream is seen by the poll.
+static BROWSER_JOINED: Mutex<Option<Instant>> = Mutex::new(None);
+#[cfg(target_os = "linux")]
+const BROWSER_JOINED_FOR: Duration = Duration::from_secs(30);
+
+/// Called by the meeting browser's join driver when it is in the meeting.
+pub fn note_meeting_joined() {
+    *BROWSER_JOINED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+#[cfg(target_os = "linux")]
+fn browser_just_joined(now: Instant) -> bool {
+    BROWSER_JOINED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| now.saturating_duration_since(t) < BROWSER_JOINED_FOR)
+}
+
+/// The app's side of [`super::meeting_watch`]: poll the sound server, tell the
+/// [`MeetingWatch`](super::meeting_watch::MeetingWatch) what was seen, do what it asks.
+#[cfg(target_os = "linux")]
+async fn watch_for_meetings(manager: StreamManager) {
+    use super::meeting_watch::{list_recordings, meeting_app_recording, Do, MeetingWatch, Seen, POLL};
+    let mut watch = MeetingWatch::new();
+    let mut status = manager.subscribe();
+    let mut tick = tokio::time::interval(POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut warned = false;
+    loop {
+        tokio::select! {
+            changed = status.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                let s = status.borrow_and_update().clone();
+                watch.on_status(&s, Instant::now());
+                continue;
+            }
+            _ = tick.tick() => {}
+        }
+        let eligible = auto_approve_enabled() && crate::remote::client::current_pairing().is_some() && crate::remote::client::is_connected();
+        // Not eligible and no meeting being followed: nothing to look for, so the sound
+        // server is not even asked (an unlinked app stays as quiet as it was).
+        if !eligible && !watch.active() {
+            continue;
+        }
+        let recording = match list_recordings().await {
+            Some(all) => meeting_app_recording(&all),
+            None => {
+                if !std::mem::replace(&mut warned, true) {
+                    eprintln!("meeting watch: recording streams cannot be listed (pactl); meetings are not detected automatically");
+                }
+                false
+            }
+        };
+        let now = Instant::now();
+        let was_active = watch.active();
+        let seen = Seen { in_call: recording || browser_just_joined(now), eligible, phone_online: manager.peer_online() };
+        let todo = watch.poll(seen, now);
+        if watch.active() != was_active {
+            eprintln!("meeting watch: a meeting {} on this computer", if watch.active() { "started" } else { "ended" });
+        }
+        match todo {
+            Some(Do::Invite) => {
+                if manager.invite_meeting().await {
+                    eprintln!("meeting watch: asked the phone to start watching the meeting");
+                } else {
+                    watch.invite_not_sent();
+                }
+            }
+            Some(Do::StopWatch) => {
+                eprintln!("meeting watch: the meeting ended; stopping the watch it started");
+                manager.stop(StopReason::User).await;
+            }
+            None => {}
+        }
+    }
 }
 
 fn tray_state(phase: Phase, mode: StreamMode) -> crate::tray::PhoneTray {
@@ -283,6 +403,19 @@ pub async fn remote_stream_accept(window: tauri::WebviewWindow, session_id: Stri
 pub async fn remote_stream_reject(app: AppHandle, session_id: String) -> Result<(), String> {
     crate::tray::clear_attention(&app);
     manager()?.reject(&session_id).await.map_err(|_| "no_such_request".to_string())
+}
+
+/// The window's "approve requests from my linked phone automatically" switch. Only the main
+/// window may set it. Applies from the next request on; one that is already waiting in the
+/// confirm dialog stays there.
+#[tauri::command]
+pub async fn remote_stream_set_auto_approve(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    if window.label() != crate::tray::MAIN_WINDOW {
+        return Err("forbidden".to_string());
+    }
+    AUTO_APPROVE.store(if enabled { AUTO_APPROVE_ON } else { AUTO_APPROVE_OFF }, Ordering::SeqCst);
+    eprintln!("phone stream: auto-approve for the linked phone is {}", if enabled { "on" } else { "off" });
+    Ok(())
 }
 
 /// Stops a stream, declines a pending request; a repeat while a stop hangs forces it (see

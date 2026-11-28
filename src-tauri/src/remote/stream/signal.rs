@@ -178,6 +178,12 @@ pub enum StreamSignal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// desktop → phone: "a meeting is running here — watch it". The phone answers, if it is
+    /// free and its page knows this kind, with an ordinary `stream_request` of
+    /// `mode: "meeting"` under a session id of its own; a page that does not know the kind
+    /// drops it. `sessionId` is desktop-generated and names nothing. Never accepted *from*
+    /// the phone (see `Machine::on_signal`).
+    MeetingInvite { session_id: String },
 }
 
 /// Where a recorded take is (`record.phase`).
@@ -546,7 +552,8 @@ impl StreamSignal {
             | StreamSignal::Hello { session_id, .. }
             | StreamSignal::HelloOk { session_id, .. }
             | StreamSignal::LoopControl { session_id, .. }
-            | StreamSignal::LoopStatus { session_id, .. } => session_id,
+            | StreamSignal::LoopStatus { session_id, .. }
+            | StreamSignal::MeetingInvite { session_id } => session_id,
         }
     }
 
@@ -563,6 +570,7 @@ impl StreamSignal {
             StreamSignal::HelloOk { .. } => "hello_ok",
             StreamSignal::LoopControl { .. } => "loop_control",
             StreamSignal::LoopStatus { .. } => "loop_status",
+            StreamSignal::MeetingInvite { .. } => "meeting_invite",
         }
     }
 }

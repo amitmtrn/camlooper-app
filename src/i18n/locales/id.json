@@ -154,6 +154,11 @@
       "meet": "Google Meet",
       "generic": "video"
     },
+    "autoApprove": {
+      "label": "Setujui otomatis permintaan dari ponsel saya yang tertaut",
+      "desc": "Ponsel tertaut Anda dapat memulai kameranya, merekam loop, mengirim video, atau mengikuti rapat tanpa Anda mengeklik Terima di sini. Selama aktif, banner dengan tombol Hentikan ditampilkan.",
+      "meetingHint": "Saat rapat dimulai di komputer ini, ponsel Anda mulai mengikutinya sendiri jika CamLooper Remote terbuka di ponsel."
+    },
     "autoJoin": {
       "label": "Gabung rapat secara otomatis",
       "desc": "Membuka rapat di jendela {{browser}} terpisah yang dikendalikan CamLooper, mengizinkan kamera dan mikrofon, lalu mengeklik Gabung untuk Anda.",
@@ -197,6 +202,7 @@
     "expired": "Permintaan itu sudah kedaluwarsa. Ketuk \"Start streaming\" di ponsel Anda lagi.",
     "offline": "CamLooper sedang tidak terhubung ke layanan ponsel. Coba lagi sebentar lagi.",
     "stoppedByPhone": "Ponsel berhenti melakukan streaming.",
+    "autoApproved": "{{phone}} disetujui otomatis. Anda dapat mematikannya di Remote ponsel.",
     "stopFailed": "Tidak dapat menghentikan kamera ponsel. Coba lagi, atau keluar dari CamLooper.",
     "controlsLocked": "Ponsel Anda sedang menggunakan kamera CamLooper. Hentikan kamera ponsel untuk menggunakan kontrol ini.",
     "file": {

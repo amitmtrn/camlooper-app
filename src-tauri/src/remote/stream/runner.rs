@@ -1305,6 +1305,9 @@ struct Decoder {
     reader: Option<tokio::task::JoinHandle<()>>,
     running: Arc<AtomicBool>,
     writer: StreamWriter,
+    /// The idle camera feed stays off the device while this ffmpeg lives. Last field: it is
+    /// dropped after `child`.
+    _device_lease: Option<crate::idle_feed::WriterLease>,
 }
 
 impl Decoder {
@@ -1317,6 +1320,7 @@ impl Decoder {
             realtime: false,
         };
         let stdout_used = target.sink.frame_bytes(&target.geometry).is_some() || target.preview;
+        let device_lease = crate::idle_feed::writer_lease(&target.sink);
         let mut cmd = tokio::process::Command::new(ffmpeg);
         cmd.args(pipeline::build(&spec))
             .stdin(Stdio::piped())
@@ -1334,7 +1338,7 @@ impl Decoder {
             crate::video_processor::spawn_sink_reader(out, target.sink.clone(), target.geometry, running.clone())
         });
         eprintln!("phone stream: decoder started ({} → {:?})", codec.name(), target.sink);
-        Ok(Decoder { child, stdin: Some(stdin), reader, running, writer: StreamWriter::new(codec) })
+        Ok(Decoder { child, stdin: Some(stdin), reader, running, writer: StreamWriter::new(codec), _device_lease: device_lease })
     }
 
     async fn stop(mut self) {

@@ -532,7 +532,8 @@ impl Machine {
             | StreamSignal::StreamReject { .. }
             | StreamSignal::Answer { .. }
             | StreamSignal::Status { .. }
-            | StreamSignal::LoopStatus { .. } => vec![],
+            | StreamSignal::LoopStatus { .. }
+            | StreamSignal::MeetingInvite { .. } => vec![],
         }
     }
 
@@ -729,6 +730,16 @@ impl Machine {
             actions.push(Action::ToSession(SessionCommand::RemoteCandidate(c)));
         }
         self.enter(Phase::Connecting);
+        Ok(actions)
+    }
+
+    /// [`Self::accept`] for a request that is accepted without the confirm dialog (the
+    /// manager's `ApprovalPolicy`): it raised no dialog, so it does not count towards
+    /// [`MAX_PROMPTS`] — a phone that is approved automatically may start and stop as often
+    /// as its user likes.
+    pub fn accept_unprompted(&mut self, session_id: &str, now: Instant) -> Result<Vec<Action>, DecisionError> {
+        let actions = self.accept(session_id, now)?;
+        self.prompts.pop_back();
         Ok(actions)
     }
 

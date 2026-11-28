@@ -154,6 +154,11 @@
       "meet": "Google Meet",
       "generic": "görüntülü"
     },
+    "autoApprove": {
+      "label": "Bağlı telefonumdan gelen istekleri otomatik olarak onayla",
+      "desc": "Bağlı telefonunuz, siz burada Kabul et'e tıklamadan kamerasını başlatabilir, döngü kaydedebilir, video gönderebilir veya toplantıyı izleyebilir. Açık olduğu sürece Durdur düğmeli bir bant gösterilir.",
+      "meetingHint": "Bu bilgisayarda bir toplantı başladığında, telefonunuzda CamLooper Remote açıksa telefon toplantıyı kendiliğinden izlemeye başlar."
+    },
     "autoJoin": {
       "label": "Toplantılara otomatik katıl",
       "desc": "Toplantıyı CamLooper'ın kontrol ettiği ayrı bir {{browser}} penceresinde açar, kameraya ve mikrofona izin verir ve sizin yerinize Katıl'a tıklar.",
@@ -197,6 +202,7 @@
     "expired": "Bu isteğin süresi zaten doldu. Telefonunuzda \"Start streaming\"e yeniden dokunun.",
     "offline": "CamLooper şu anda telefon hizmetine bağlı değil. Birazdan tekrar deneyin.",
     "stoppedByPhone": "Telefon yayını durdurdu.",
+    "autoApproved": "{{phone}} otomatik olarak onaylandı. Bunu Telefon kumandası bölümünden kapatabilirsiniz.",
     "stopFailed": "Telefon kamerası durdurulamadı. Tekrar deneyin veya CamLooper'dan çıkın.",
     "controlsLocked": "Telefonunuz CamLooper kamerasını kullanıyor. Bu denetimleri kullanmak için telefon kamerasını durdurun.",
     "file": {

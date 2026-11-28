@@ -19,6 +19,9 @@ interface RemoteCardProps {
   onLink: (code: string) => Promise<RemoteErrorCode | null>;
   onUnlink: () => Promise<void>;
   onToggleAutostart: (enabled: boolean) => Promise<boolean>;
+  /** Requests from the linked phone are accepted without the confirm dialog. */
+  autoApprove: boolean;
+  onToggleAutoApprove: (enabled: boolean) => void;
   /** Auto-join (CamLooper-driven browser); `browserName` is null when none is installed. */
   meeting: { browserName: string | null; autoJoin: boolean; displayName: string };
   onToggleAutoJoin: (enabled: boolean) => void;
@@ -34,7 +37,7 @@ const CODE_LENGTH = 6;
  * app to that state.
  */
 export const RemoteCard = forwardRef<RemoteCardHandle, RemoteCardProps>(function RemoteCard(
-  { state, busy, onLink, onUnlink, onToggleAutostart, meeting, onToggleAutoJoin, onChangeDisplayName, onOpenMeetingBrowser },
+  { state, busy, onLink, onUnlink, onToggleAutostart, autoApprove, onToggleAutoApprove, meeting, onToggleAutoJoin, onChangeDisplayName, onOpenMeetingBrowser },
   ref,
 ) {
   const { t } = useTranslation();
@@ -120,6 +123,22 @@ export const RemoteCard = forwardRef<RemoteCardHandle, RemoteCardProps>(function
                 onCheckedChange={(v) => void toggleAutostart(v)}
                 disabled={pendingAutostart !== null}
                 aria-label={t("remote.autostartLabel")}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
+              <div>
+                <span className="text-sm">{t("remote.autoApprove.label")}</span>
+                <p className="text-xs text-muted-foreground">{t("remote.autoApprove.desc")}</p>
+                {/* Sharing a meeting with the phone exists on Linux only, for now. */}
+                {navigator.userAgent.includes("Linux") && (
+                  <p className="text-xs text-muted-foreground">{t("remote.autoApprove.meetingHint")}</p>
+                )}
+              </div>
+              <Switch
+                checked={autoApprove}
+                onCheckedChange={onToggleAutoApprove}
+                aria-label={t("remote.autoApprove.label")}
               />
             </div>
 

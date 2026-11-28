@@ -19,6 +19,10 @@
 //    time (also before the connection is up), and sends nothing to the computer
 //  - Stop → stream_stop{user}; the computer's stop, a decline and "unsupported" have their
 //    own words; Try again asks for a meeting again
+//  - meeting_invite from the computer (it noticed a meeting) starts the watch without a tap
+//    and without the consent step; never a second one, never over another session, and not
+//    towards a computer that does not list "meeting"; a hidden page keeps the invite and
+//    starts the watch when it is visible again
 //  - no CSP violation and no page error in any scenario
 // Saves dev/shot-meeting.png. Env: PLAYWRIGHT_CORE, CHROME.
 import { loadChromium } from "./playwright.mjs";
@@ -356,6 +360,67 @@ results.push(await scenario("after watching a meeting, Start streaming is the ca
   must((await captured(page)).includes("getUserMedia"), "the camera was not opened for a live stream");
   must(await page.evaluate(() => { const v = document.getElementById("preview"); return v.muted && v.classList.contains("mirror") && !document.getElementById("videoWrap").classList.contains("meeting"); }), "the camera preview kept the viewer's settings");
   must(await visible(page, "btnSwitch") && !(await visible(page, "btnMtgMute")) && !(await visible(page, "captions")), "the camera screen kept the viewer's controls");
+}));
+
+// Auto-start: the computer noticed a meeting and invites the phone (meeting_invite). No tap,
+// no consent step (the computer only invites a phone it approves automatically).
+results.push(await scenario("meeting_invite from the computer starts the watch without a tap; not twice, and not during another session", { video: true }, async (page, ctl) => {
+  await meetingReady(page);
+  ctl.toPhone({ kind: "meeting_invite", sessionId: "invite-1" });
+  await page.waitForSelector("#scrStream:not(.hidden)", { timeout: 10000 });
+  must(!(await visible(page, "mtgConsent")), "an invited watch asked for consent");
+  await page.waitForFunction(() => /live|failed/.test(document.getElementById("chip").className), null, { timeout: 40000 });
+  let requests = await ctl.desk.evaluate(() => window.R.requests.map((r) => ({ mode: r.mode, id: r.sessionId })));
+  must(requests.length === 1 && requests[0].mode === "meeting", "the invite did not become one meeting request: " + JSON.stringify(requests));
+  must(requests[0].id !== "invite-1", "the phone reused the invite's id as its session id");
+  must((await captured(page)).length === 0, "an invited watch reached for a camera or microphone");
+  // A second invite while this one is up changes nothing.
+  ctl.toPhone({ kind: "meeting_invite", sessionId: "invite-2" });
+  await sleep(600);
+  requests = await ctl.desk.evaluate(() => window.R.requests.length);
+  must(requests === 1, "a second invite started a second request");
+  if (await page.evaluate(() => document.getElementById("chip").classList.contains("live"))) {
+    const p = await playback(page);
+    must(!p.paused && p.senders === 0, "the invited watch does not play, or it sends: " + JSON.stringify(p));
+  } else { noIce = true; }
+  await page.click("#btnStop");
+  await home(page);
+  must(ctl.frames.includes("stream_stop:user"), "Stop after an invited watch sent no stream_stop");
+  // The camera is live: an invite must not take it over.
+  await page.click("#btnStart");
+  await page.waitForFunction(() => !!document.getElementById("preview").srcObject, null, { timeout: 10000 });
+  ctl.toPhone({ kind: "meeting_invite", sessionId: "invite-3" });
+  await sleep(600);
+  const modes = await ctl.desk.evaluate(() => window.R.requests.map((r) => r.mode || "live"));
+  must(modes.join() === "meeting,live", "an invite during a camera session started something: " + modes.join());
+}));
+
+results.push(await scenario("meeting_invite is ignored by a phone whose computer does not list meeting", { hello: { appProtocol: 3, features: ["live", "record", "file"] } }, async (page, ctl) => {
+  await page.waitForFunction(() => /Update CamLooper/.test(document.getElementById("mtgNote").textContent), null, { timeout: 10000 });
+  ctl.toPhone({ kind: "meeting_invite", sessionId: "invite-1" });
+  await sleep(800);
+  must(!ctl.frames.some((f) => f.startsWith("stream_request")), "a request was sent to a computer that cannot share a meeting: " + ctl.frames.join());
+}));
+
+results.push(await scenario("a meeting_invite while the page is hidden starts the watch when it is visible again", { video: true }, async (page, ctl) => {
+  await meetingReady(page);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  ctl.toPhone({ kind: "meeting_invite", sessionId: "invite-hidden" });
+  await sleep(800);
+  must((await ctl.desk.evaluate(() => window.R.requests.length)) === 0, "a hidden page started a watch");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForSelector("#scrStream:not(.hidden)", { timeout: 10000 });
+  must(!(await visible(page, "mtgConsent")), "a deferred invite asked for consent");
+  const requests = await ctl.desk.evaluate(() => window.R.requests.map((r) => r.mode));
+  must(requests.join() === "meeting", "becoming visible did not start one meeting request: " + JSON.stringify(requests));
 }));
 
 await browser.close();

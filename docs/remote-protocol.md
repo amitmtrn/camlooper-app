@@ -41,6 +41,7 @@ attempt: 1–64 printable ASCII characters, no spaces (e.g. 16 random base64url 
 | `status` | desktop → phone | `sessionId`, `state`: `connecting` \| `live`, `width?`, `height?`, `fps?`, `codec?` (`H264` \| `VP8`); record sessions: `mode`: `record`, and once the take has started `record: {elapsedMs, capMs, phase, error?}`; meeting sessions: `mode`: `meeting`, and `width`/`height`/`fps`/`codec` only while a window is being sent | Progress for the phone's UI. `live` is sent when the first frame reaches the virtual camera, and again (at most every 2 s) when codec or resolution changes. In a record session also when the take starts and when it is being processed. |
 | `loop_control` | phone → desktop | `sessionId` (any valid id), `action`: `stop` \| `start` \| `status` | Act on the video that loops on the desktop. No session needs to be open; refused (`busy`) while one is. `start` never turns on a virtual camera that is off (`camera_off`). |
 | `loop_status` | desktop → phone | `sessionId`, `playing`, `name?`, `fromPhone`, `error?` | The answer to `loop_control`, and sent after every file or record session. |
+| `meeting_invite` | desktop → phone | `sessionId` (desktop-generated; names nothing) | "A meeting is running here — watch it." Sent when the desktop notices a meeting starting (see [Auto-start](#auto-start-meeting_invite)). A free phone answers with a `stream_request` of `mode: "meeting"` under a session id of its own; a busy one, or a page that does not know the kind, drops it. Ignored when it comes *from* the phone. |
 
 Stop (`stream_stop.data`): `{sessionId, reason}` with `reason` one of `user`, `ice_failed`,
 `error`, `peer_offline`, `timeout`, and from the desktop at the end of a file or record
@@ -277,6 +278,37 @@ the desktop sends the meeting's sound to whoever completed the WebRTC handshake.
 can inject a `stream_request` and an offer could be that peer — but only after the user
 accepted "Share the meeting with <device>?" on the computer. The confirm dialog is the only
 protection until the offer is authenticated.
+With "Approve requests from my linked phone automatically" on (the default) that dialog is
+not shown: see the note under [the authentication gap](#known-limitation--later-the-offer-is-not-authenticated-end-to-end).
+
+### Auto-start: `meeting_invite`
+
+The one message the desktop sends without having been asked. It exists so that a meeting on
+the computer reaches the phone without a tap on either side:
+
+```
+ desktop                                                              phone
+  │ (a meeting app starts recording from the microphone)                │
+  │ signal{meeting_invite, sessionId:"invite-…"} ─────────────────────▶ │ free? then as if "Watch the meeting → Continue" was tapped
+  │ ◀───────────────────── signal{stream_request, s1, mode:"meeting"}   │
+  │ signal{stream_accept, s1} … (the ordinary meeting session) ───────▶ │
+```
+
+- The desktop only invites while **all** of these hold: a phone is linked and the relay says
+  it is online; "Approve requests from my linked phone automatically" is on (so the request
+  that follows needs no click); the desktop can share a meeting; no request is pending and no
+  session is up or shutting down.
+- What it takes for "a meeting": a stream recording from a microphone that belongs to a
+  meeting app or a browser (Linux: `pactl list source-outputs`), seen on two polls 3 s apart;
+  or CamLooper's own meeting browser reporting `joined`. Over after 15 s without one; a watch
+  that an invite started is then ended with `stream_stop{user}`.
+- At most 4 invites per meeting: one when it starts, one each time the phone comes online
+  during it. None after a watch of that meeting was stopped by a person.
+- The invite authorizes nothing. The phone's answer is an ordinary request and is accepted,
+  asked about or refused by the desktop exactly like a tapped one. A phone that receives an
+  invite it did not expect loses nothing by ignoring it.
+- No new protocol number and no `hello_ok` feature: a phone page from before this message
+  ignores unknown kinds.
 
 ## Known limitation / later: the offer is not authenticated end to end
 
@@ -300,6 +332,20 @@ never touches the relay.
 Mitigations in place: every stream needs an explicit Accept in the app; the dialog shows
 the phone's name; the live banner and tray make a running stream visible; one click stops
 it. Device names are sanitized so a request cannot disguise itself.
+
+**Auto-approve removes the first of those mitigations.** The desktop setting "Approve
+requests from my linked phone automatically" (Phone remote card, **on by default** since
+task 5c) accepts every request that arrives on the pairing's relay socket without the
+dialog. "From the linked phone" is exactly what the relay vouches for and nothing more, so
+with the setting on, the paragraph above reads without "after the user clicks Accept": a
+compromised relay, or a stolen phone ticket, can start a session by itself — video onto the
+virtual camera, a file that is then looped, and, on Linux, a `meeting` session, i.e. **this
+computer's sound and (once a screen was picked and the system remembers it) its screen, sent
+to the attacker's peer**. What still holds: the banner and the tray show the session for as
+long as it runs and one click stops it; a toast says a request was approved automatically;
+nothing can arrive without a pairing; the modes, sizes and rate limits are enforced as
+before. Turning the setting off restores the dialog for every request. Authenticating the
+offer end to end (below) is what would make auto-approve as strong as its name.
 
 ### Known limitation: this also covers a video sent for looping (phase 3)
 

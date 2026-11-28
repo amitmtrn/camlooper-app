@@ -534,7 +534,7 @@ async fn stream(args: &Args, base: &Url, pairing: &Pairing, files: &FileMode) ->
     } else if args.meeting_fixture {
         Some(Arc::new(FixtureSource { video: true }))
     } else {
-        meeting::default_source()
+        meeting::default_source(None)
     };
     emit(json!({"event": "meeting_source", "source": match (&deps.meeting, args.meeting_fixture) {
         (None, _) => "none",

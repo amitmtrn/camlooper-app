@@ -363,6 +363,8 @@ async fn start_capture(
     args.extend(crate::pipeline::build_outputs(&camera_spec));
 
     println!("Spawning ffmpeg ({}) with args: {:?}", ffmpeg_path.display(), args);
+    // The idle camera feed lets go of the device for as long as this ffmpeg lives.
+    let device_lease = crate::idle_feed::writer_lease(&sink);
     let mut cmd = tokio::process::Command::new(&ffmpeg_path);
     cmd.args(&args)
         .stdin(Stdio::piped())
@@ -383,7 +385,9 @@ async fn start_capture(
     let frame_bytes = sink.frame_bytes(&geometry);
 
     let task = tokio::spawn(async move {
-        // Keep child alive as long as this task is alive
+        // Keep child alive as long as this task is alive (and the device lease with it:
+        // declared first, so it is dropped after the child).
+        let _device_lease = device_lease;
         let mut _child = child;
 
         // Raw-stdout sink (Windows softcam): stdout carries camera frames, and the preview

@@ -23,7 +23,7 @@ use tauri::AppHandle;
 /// `card_label=` option). Used both to create the device with the right name and to pick
 /// it out from any other loopback devices (OBS, Discord) at runtime.
 #[cfg(target_os = "linux")]
-const CARD_LABEL: &str = "CamLooper Virtual Camera";
+pub(crate) const CARD_LABEL: &str = "CamLooper Virtual Camera";
 
 /// Path to the modprobe options file the deb/rpm installs. When present, a plain
 /// `modprobe v4l2loopback` already applies `exclusive_caps=1` + the card label, so we don't

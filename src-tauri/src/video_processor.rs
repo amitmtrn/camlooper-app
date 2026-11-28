@@ -843,6 +843,9 @@ impl VideoProcessor {
             realtime: true,
         };
 
+        // The idle camera feed lets go of the device until this ffmpeg is gone (declared
+        // before the child, so it is dropped after it).
+        let _device_lease = crate::idle_feed::writer_lease(&sink);
         let mut cmd = tokio::process::Command::new(&ffmpeg_path);
         cmd.args(pipeline::build(&spec))
             .stdin(Stdio::null())
@@ -1292,6 +1295,9 @@ impl VideoProcessor {
             realtime: false,
         };
 
+        // The idle camera feed lets go of the device until the decoder is gone (declared
+        // before it, so it is dropped after it).
+        let _device_lease = crate::idle_feed::writer_lease(&sink);
         let mut decoder = {
             let mut cmd = tokio::process::Command::new(&ffmpeg_path);
             cmd.args(pipeline::build(&decoder_spec))

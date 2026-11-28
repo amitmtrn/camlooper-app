@@ -116,14 +116,17 @@ impl MeetingSource for FixtureSource {
     }
 }
 
-/// The capture source of this platform, if it has one.
-pub fn default_source() -> Option<Arc<dyn MeetingSource>> {
+/// The capture source of this platform, if it has one. `restore_token`: a file in which the
+/// source may remember what was picked for the picture, so the system's picker is only
+/// shown the first time (`None`: it is shown every time).
+pub fn default_source(restore_token: Option<std::path::PathBuf>) -> Option<Arc<dyn MeetingSource>> {
     #[cfg(target_os = "linux")]
     {
-        Some(Arc::new(super::capture::linux::LinuxMeetingSource))
+        Some(Arc::new(super::capture::linux::LinuxMeetingSource::new(restore_token)))
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = restore_token;
         None
     }
 }

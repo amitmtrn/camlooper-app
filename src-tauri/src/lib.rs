@@ -1,6 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 pub mod virtual_camera;
 mod frame_walk;
+pub mod idle_feed;
 pub mod pipeline;
 mod preview;
 mod video_processor;
@@ -327,6 +328,7 @@ pub fn run() {
                     remote::stream::commands::remote_stream_accept,
                     remote::stream::commands::remote_stream_reject,
                     remote::stream::commands::remote_stream_stop,
+                    remote::stream::commands::remote_stream_set_auto_approve,
                     tray::get_startup_mode,
                     tray::set_tray_labels,
                     // Auto-join (CamLooper-driven browser)
@@ -385,6 +387,7 @@ pub fn run() {
                     remote::stream::commands::remote_stream_accept,
                     remote::stream::commands::remote_stream_reject,
                     remote::stream::commands::remote_stream_stop,
+                    remote::stream::commands::remote_stream_set_auto_approve,
                     tray::get_startup_mode,
                     tray::set_tray_labels,
                     // Auto-join (CamLooper-driven browser)
@@ -418,6 +421,10 @@ pub fn run() {
             // Then the tray, which also decides whether the (hidden-by-default) window shows.
             remote::init(app.handle().clone());
             meeting::init(app.handle().clone());
+            // Linux: keep "CamLooper Virtual Camera" listed in browsers and Zoom while the
+            // app runs, also when no loop plays (see idle_feed.rs). Never prompts.
+            #[cfg(target_os = "linux")]
+            idle_feed::start();
             // The window starts hidden; if there is no tray (e.g. Linux without AppIndicator)
             // show it instead of aborting or leaving the app invisible.
             if let Err(e) = tray::init(app) {

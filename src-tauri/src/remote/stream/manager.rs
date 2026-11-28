@@ -20,12 +20,60 @@ use super::signal::{
 
 /// Where "may this phone stream?" goes. The app's implementation (`commands::UiDecisions`)
 /// shows a confirm dialog; the user's answer comes back through [`StreamManager::accept`] / [`StreamManager::reject`].
-/// There is deliberately no auto-accept anywhere in the library: only the headless dev CLI
-/// (`examples/phone_stream_cli.rs`) accepts on its own.
+/// Whether a request is asked about at all is the [`ApprovalPolicy`]'s call.
 pub trait DecisionSink: Send + Sync {
     fn request(&self, req: StreamRequest);
     /// The pending request went away without a decision (timeout, phone cancelled/offline).
     fn dismissed(&self, session_id: &str);
+    /// `req` was accepted by the [`ApprovalPolicy`] without asking: nothing to decide, but
+    /// worth a notice. The session is already connecting.
+    fn auto_accepted(&self, _req: &StreamRequest) {}
+}
+
+/// What to do with a request the machine would ask the user about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    /// Show the confirm dialog ([`DecisionSink::request`]).
+    Ask,
+    /// Accept at once: no dialog, the session goes straight to `connecting`.
+    Auto,
+    /// Decline at once, without asking: no phone is linked to this desktop.
+    Refuse,
+}
+
+/// Decides, per request, whether the user is asked. Consulted for every request the machine
+/// would otherwise put in front of the user — so everything the machine refuses on its own
+/// (busy, a decline's cooldown, modes this desktop cannot take) is refused before this.
+///
+/// The app's policy (`commands::AppApproval`) is: no pairing → [`Approval::Refuse`]; the
+/// "approve requests from my linked phone automatically" setting on → [`Approval::Auto`];
+/// off → [`Approval::Ask`]. Requests only ever arrive over the relay socket of the current
+/// pairing, so "from the linked phone" is what the transport already guarantees; the policy
+/// checking the pairing again is the backstop for a request that is handled just as the
+/// phone is being unlinked.
+pub trait ApprovalPolicy: Send + Sync {
+    fn decide(&self, req: &StreamRequest) -> Approval;
+}
+
+/// The app's rule, in one place (the app's policy and the tests both use it): a request is
+/// only ever approved automatically for a phone that is linked, and without a linked phone
+/// nothing is even asked about.
+pub fn approval_for(linked: bool, auto_approve: bool) -> Approval {
+    match (linked, auto_approve) {
+        (false, _) => Approval::Refuse,
+        (true, true) => Approval::Auto,
+        (true, false) => Approval::Ask,
+    }
+}
+
+/// Every request is asked about: the behaviour without a policy (tests, the dev CLI, which
+/// answers its [`DecisionSink`] itself).
+pub struct AlwaysAsk;
+
+impl ApprovalPolicy for AlwaysAsk {
+    fn decide(&self, _req: &StreamRequest) -> Approval {
+        Approval::Ask
+    }
 }
 
 /// Forwards requests to a channel (the CLI, tests, or an adapter for the UI).
@@ -223,6 +271,8 @@ enum Input {
     Reject(String, oneshot::Sender<Result<(), DecisionError>>),
     Stop(StopReason, oneshot::Sender<()>),
     SetDeviceName(Option<String>),
+    /// Ask the phone to start watching the meeting (see [`StreamManager::invite_meeting`]).
+    InviteMeeting(oneshot::Sender<bool>),
     /// From the session task started with this epoch.
     Session(u64, SessionEvent),
 }
@@ -231,6 +281,8 @@ enum Input {
 pub struct StreamManager {
     tx: mpsc::UnboundedSender<Input>,
     status: watch::Receiver<StreamStatus>,
+    /// The relay's last word on whether the phone is connected to it.
+    peer_online: Arc<AtomicBool>,
 }
 
 impl StreamManager {
@@ -249,6 +301,17 @@ impl StreamManager {
         decisions: Arc<dyn DecisionSink>,
         loops: LoopDeps,
     ) -> (StreamManager, mpsc::UnboundedReceiver<OutboundFrame>) {
+        Self::spawn_with_policy(backend, decisions, loops, Arc::new(AlwaysAsk))
+    }
+
+    /// [`Self::spawn_with_loop`] with an [`ApprovalPolicy`]: which requests are accepted
+    /// without the confirm dialog.
+    pub fn spawn_with_policy(
+        backend: Arc<dyn SessionBackend>,
+        decisions: Arc<dyn DecisionSink>,
+        loops: LoopDeps,
+        policy: Arc<dyn ApprovalPolicy>,
+    ) -> (StreamManager, mpsc::UnboundedReceiver<OutboundFrame>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let (status_tx, status_rx) = watch::channel(StreamStatus::default());
@@ -258,9 +321,9 @@ impl StreamManager {
         let file_sessions = loops.store.is_some();
         let meeting_sessions = backend.takes_meeting();
         tokio::spawn(loop_worker(loop_rx, loops, out_tx.clone(), session_active.clone()));
-        let wiring = Wiring { self_tx: tx.downgrade(), backend, decisions, out: out_tx, status: status_tx, loops: loop_tx, session_active, file_sessions, meeting_sessions };
+        let wiring = Wiring { self_tx: tx.downgrade(), backend, decisions, policy, out: out_tx, status: status_tx, loops: loop_tx, session_active, file_sessions, meeting_sessions };
         tokio::spawn(run(rx, wiring));
-        (StreamManager { tx, status: status_rx }, out_rx)
+        (StreamManager { tx, status: status_rx, peer_online: Arc::new(AtomicBool::new(false)) }, out_rx)
     }
 
     /// `{"type":"signal","from":"mobile","data":…}` from the relay.
@@ -275,7 +338,25 @@ impl StreamManager {
 
     /// `peer{role:"mobile"}` and `hello.peerOnline`.
     pub fn on_peer_online(&self, online: bool) {
+        self.peer_online.store(online, Ordering::SeqCst);
         let _ = self.tx.send(Input::PeerOnline(online));
+    }
+
+    /// Whether the relay last said the phone is connected to it. (Not cleared when this
+    /// desktop's own socket drops: ask the relay client for that.)
+    pub fn peer_online(&self) -> bool {
+        self.peer_online.load(Ordering::SeqCst)
+    }
+
+    /// Desktop → phone: "a meeting is running here — watch it" (`meeting_invite`). The
+    /// phone answers with an ordinary `mode: "meeting"` request, which then goes through
+    /// the [`ApprovalPolicy`] like any other. Nothing is sent (`false`) when this desktop
+    /// cannot share a meeting, or while a request is pending or a session is up or still
+    /// shutting down: the phone would only be told `busy`.
+    pub async fn invite_meeting(&self) -> bool {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.tx.send(Input::InviteMeeting(tx));
+        rx.await.unwrap_or(false)
     }
 
     /// `{"type":"error","error":…}` from the relay.
@@ -322,6 +403,7 @@ struct Wiring {
     self_tx: mpsc::WeakUnboundedSender<Input>,
     backend: Arc<dyn SessionBackend>,
     decisions: Arc<dyn DecisionSink>,
+    policy: Arc<dyn ApprovalPolicy>,
     out: mpsc::UnboundedSender<OutboundFrame>,
     status: watch::Sender<StreamStatus>,
     loops: mpsc::Sender<LoopJob>,
@@ -334,7 +416,7 @@ struct Wiring {
 }
 
 async fn run(mut rx: mpsc::UnboundedReceiver<Input>, wiring: Wiring) {
-    let Wiring { self_tx, backend, decisions, out, status, loops, session_active, file_sessions, meeting_sessions } = wiring;
+    let Wiring { self_tx, backend, decisions, policy, out, status, loops, session_active, file_sessions, meeting_sessions } = wiring;
     let mut m = Machine::new();
     let mut refusals = RateLimit::new(MAX_REFUSALS, REFUSAL_WINDOW);
     let mut hellos = RateLimit::new(MAX_HELLOS, HELLO_WINDOW);
@@ -426,6 +508,15 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Input>, wiring: Wiring) {
                         m.default_device_name = name.and_then(|n| sanitize_label(&n, MAX_DEVICE_LABEL));
                         vec![]
                     }
+                    Input::InviteMeeting(reply) => {
+                        let free = meeting_sessions && m.status().state.is_free() && !m.is_releasing();
+                        let _ = reply.send(free);
+                        if free {
+                            vec![Action::Send(OutboundFrame::Signal(StreamSignal::MeetingInvite { session_id: invite_id() }))]
+                        } else {
+                            vec![]
+                        }
+                    }
                     Input::Session(epoch, ev) => {
                         let closed = matches!(ev, SessionEvent::Closed { .. });
                         let a = m.on_session_event(epoch, ev, now);
@@ -442,7 +533,10 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Input>, wiring: Wiring) {
         // Before any loop job of this round is queued: what the worker sees when it asks
         // again must be at least as new as what the machine just decided.
         session_active.store(m.loop_refused(), Ordering::SeqCst);
-        for action in actions {
+        // A queue, not a plain loop: an auto-accepted request produces further actions
+        // (the accept, the session start) that belong to this same round.
+        let mut actions: VecDeque<Action> = actions.into();
+        while let Some(action) = actions.pop_front() {
             match action {
                 Action::Send(frame) => {
                     log::debug!("phone stream: → phone {}", frame.describe());
@@ -455,8 +549,33 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Input>, wiring: Wiring) {
                         StreamMode::Live => "stream its camera",
                         StreamMode::Meeting => "hear and see the meeting",
                     };
-                    eprintln!("phone stream: {} asks to {what}", req.device_name.as_deref().unwrap_or("the phone"));
-                    decisions.request(req);
+                    let who = req.device_name.as_deref().unwrap_or("the phone");
+                    match policy.decide(&req) {
+                        Approval::Ask => {
+                            eprintln!("phone stream: {who} asks to {what}");
+                            decisions.request(req);
+                        }
+                        Approval::Auto => match m.accept_unprompted(&req.session_id, Instant::now()) {
+                            Ok(more) => {
+                                eprintln!("phone stream: {who} asks to {what}: approved automatically");
+                                // The status was never published as `requested`: this
+                                // round ends with the session already `connecting`.
+                                session_active.store(m.loop_refused(), Ordering::SeqCst);
+                                decisions.auto_accepted(&req);
+                                actions.extend(more);
+                            }
+                            // Cannot happen (the machine just produced this request); if it
+                            // ever does, asking is the safe answer.
+                            Err(_) => decisions.request(req),
+                        },
+                        Approval::Refuse => {
+                            eprintln!("phone stream: refusing a request to {what} (no phone is linked)");
+                            // Declined without the dialog's cooldown, and nothing to
+                            // dismiss: the request was never shown.
+                            let declined = m.stop(StopReason::User, Instant::now());
+                            actions.extend(declined.into_iter().filter(|a| !matches!(a, Action::DismissRequest(_))));
+                        }
+                    }
                 }
                 Action::DismissRequest(id) => decisions.dismissed(&id),
                 Action::Loop { session_id, action, refused } => {
@@ -500,6 +619,11 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Input>, wiring: Wiring) {
         }
         status.send_if_modified(|s| publish(s, m.status()));
     }
+}
+
+/// A fresh id for a `meeting_invite` (it names no session; the phone picks its own).
+fn invite_id() -> String {
+    format!("invite-{:016x}", rand::random::<u64>())
 }
 
 /// The answer to a request this desktop cannot take, or nothing once [`MAX_REFUSALS`] were
@@ -1219,5 +1343,281 @@ mod tests {
         // With the session over, the phone steers the loop as after a file.
         m.on_relay_signal(json!({"kind":"loop_control","sessionId":"c1","action":"stop"}));
         assert_eq!(next_frame(&mut out).await["data"]["playing"], false);
+    }
+
+    /// The whole auto-start path as the manager sees it: the desktop invites, the phone
+    /// answers with an ordinary meeting request, auto-approve takes it — no click anywhere.
+    #[tokio::test]
+    async fn a_meeting_invite_is_sent_only_when_free_and_the_phones_answer_is_auto_approved() {
+        let mut a = auto_manager(true, true);
+        assert!(!a.m.peer_online());
+        a.m.on_peer_online(true);
+        assert!(a.m.peer_online());
+
+        assert!(a.m.invite_meeting().await);
+        let invite = next_frame(&mut a.out).await;
+        assert_eq!((invite["type"].as_str(), invite["data"]["kind"].as_str()), (Some("signal"), Some("meeting_invite")));
+        let id = invite["data"]["sessionId"].as_str().unwrap();
+        assert!(crate::remote::stream::signal::valid_session_id(id), "{id}");
+        assert_eq!(a.m.status().state, Phase::Idle, "an invite is not a session");
+
+        // The phone's page answers with its own session id.
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"m1","deviceLabel":"Pixel","mode":"meeting"}));
+        assert_eq!(next_frame(&mut a.out).await["data"], json!({"kind":"stream_accept","sessionId":"m1"}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["mode"], "meeting");
+        wait_state(&a.m, Phase::Connecting).await;
+        assert_eq!(*a.ui.0.lock().unwrap(), vec!["auto m1 Meeting".to_string()]);
+
+        // While that session is up there is nobody to invite.
+        assert!(!a.m.invite_meeting().await);
+        a.m.stop(StopReason::User).await;
+        wait_state(&a.m, Phase::Idle).await;
+        while a.out.try_recv().is_ok() {}
+
+        // A phone cannot invite the desktop: the kind is ignored when it comes from there.
+        a.m.on_relay_signal(json!({"kind":"meeting_invite","sessionId":"x1"}));
+        a.m.on_relay_signal(json!({"kind":"hello","sessionId":"h1","appProtocol":3}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "hello_ok");
+        assert_eq!(a.m.status().state, Phase::Idle);
+        a.m.on_peer_online(false);
+        assert!(!a.m.peer_online());
+    }
+
+    #[tokio::test]
+    async fn a_desktop_that_cannot_share_a_meeting_invites_nobody() {
+        let (dtx, _drx) = mpsc::unbounded_channel();
+        let (m, mut out) = StreamManager::spawn(Arc::new(FakeBackend::default()), Arc::new(ChannelDecisions(dtx)));
+        assert!(!m.invite_meeting().await);
+        assert!(out.try_recv().is_err());
+    }
+
+    // --- auto-approve ------------------------------------------------------------------
+
+    /// The app's policy with both inputs settable: is a phone linked, and is "approve
+    /// requests from my linked phone automatically" on.
+    struct Switches {
+        linked: AtomicBool,
+        auto: AtomicBool,
+    }
+
+    impl ApprovalPolicy for Switches {
+        fn decide(&self, _req: &StreamRequest) -> Approval {
+            approval_for(self.linked.load(Ordering::SeqCst), self.auto.load(Ordering::SeqCst))
+        }
+    }
+
+    /// Records what reaches the UI: `ask <id>`, `dismissed <id>`, `auto <id> <mode>`.
+    #[derive(Default)]
+    struct SeenByUi(Mutex<Vec<String>>);
+
+    impl DecisionSink for SeenByUi {
+        fn request(&self, req: StreamRequest) {
+            self.0.lock().unwrap().push(format!("ask {}", req.session_id));
+        }
+        fn dismissed(&self, session_id: &str) {
+            self.0.lock().unwrap().push(format!("dismissed {session_id}"));
+        }
+        fn auto_accepted(&self, req: &StreamRequest) {
+            self.0.lock().unwrap().push(format!("auto {} {:?}", req.session_id, req.mode));
+        }
+    }
+
+    struct Auto {
+        m: StreamManager,
+        out: mpsc::UnboundedReceiver<OutboundFrame>,
+        ui: Arc<SeenByUi>,
+        switches: Arc<Switches>,
+        backend: Arc<FakeBackend>,
+        /// Every state the manager published, in order.
+        states: Arc<Mutex<Vec<Phase>>>,
+    }
+
+    fn auto_manager(linked: bool, auto: bool) -> Auto {
+        let backend = Arc::new(FakeBackend { meeting: true, ..FakeBackend::default() });
+        let ui = Arc::new(SeenByUi::default());
+        let switches = Arc::new(Switches { linked: AtomicBool::new(linked), auto: AtomicBool::new(auto) });
+        let loops = LoopDeps {
+            player: Arc::new(FakeLoop::default()),
+            store: Some(PhoneVideoStore::in_app_data(std::path::Path::new("/app-data"))),
+        };
+        let (m, out) = StreamManager::spawn_with_policy(backend.clone(), ui.clone(), loops, switches.clone());
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let (mut rx, seen) = (m.subscribe(), states.clone());
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let state = rx.borrow_and_update().state;
+                seen.lock().unwrap().push(state);
+            }
+        });
+        Auto { m, out, ui, switches, backend, states }
+    }
+
+    #[test]
+    fn only_a_linked_phone_is_ever_approved_automatically() {
+        assert_eq!(approval_for(true, true), Approval::Auto);
+        assert_eq!(approval_for(true, false), Approval::Ask);
+        assert_eq!(approval_for(false, true), Approval::Refuse);
+        assert_eq!(approval_for(false, false), Approval::Refuse);
+    }
+
+    #[tokio::test]
+    async fn a_linked_phone_with_auto_approve_on_skips_the_dialog_and_goes_live() {
+        let mut a = auto_manager(true, true);
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"s1","deviceLabel":"Pixel"}));
+        // Accepted at once: the same frames the dialog's Accept produces.
+        assert_eq!(next_frame(&mut a.out).await, json!({"type":"signal","data":{"kind":"stream_accept","sessionId":"s1"}}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["state"], "connecting");
+        wait_state(&a.m, Phase::Connecting).await;
+        // Nothing is left to accept or decline.
+        assert_eq!(a.m.accept("s1").await, Err(DecisionError::NoSuchRequest));
+        assert_eq!(a.m.reject("s1").await, Err(DecisionError::NoSuchRequest));
+
+        a.m.on_relay_signal(json!({"kind":"offer","sessionId":"s1","sdp":"v=0 offer"}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "answer");
+        assert_eq!(next_frame(&mut a.out).await["data"]["state"], "live");
+        wait_state(&a.m, Phase::Live).await;
+        assert_eq!(a.m.status().device_name.as_deref(), Some("Pixel"));
+
+        // The UI was told, not asked; and `requested` was never published, so no dialog
+        // can have been shown, not even for a moment.
+        assert_eq!(*a.ui.0.lock().unwrap(), vec!["auto s1 Live".to_string()]);
+        let states = a.states.lock().unwrap().clone();
+        assert!(!states.contains(&Phase::Requested), "{states:?}");
+        assert!(states.contains(&Phase::Connecting) && states.contains(&Phase::Live), "{states:?}");
+
+        // Stop is today's Stop.
+        a.m.stop(StopReason::User).await;
+        assert_eq!(next_frame(&mut a.out).await, json!({"type":"stream_stop","data":{"sessionId":"s1","reason":"user"}}));
+        wait_state(&a.m, Phase::Idle).await;
+    }
+
+    #[tokio::test]
+    async fn auto_approve_takes_every_mode() {
+        let mut a = auto_manager(true, true);
+        // A take.
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"r1","mode":"record"}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "stream_accept");
+        assert_eq!(next_frame(&mut a.out).await["data"], json!({"kind":"status","sessionId":"r1","state":"connecting","mode":"record"}));
+        a.m.stop(StopReason::User).await;
+        wait_state(&a.m, Phase::Idle).await;
+        while a.out.try_recv().is_ok() {}
+
+        // A meeting.
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"m1","mode":"meeting"}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "stream_accept");
+        assert_eq!(next_frame(&mut a.out).await["data"]["mode"], "meeting");
+        a.m.on_relay_signal(json!({"kind":"offer","sessionId":"m1","sdp":"v=0 offer"}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "answer");
+        wait_state(&a.m, Phase::Live).await;
+        a.m.stop(StopReason::User).await;
+        wait_state(&a.m, Phase::Idle).await;
+        while a.out.try_recv().is_ok() {}
+
+        // A video file: received, loaded, looping — without a click.
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"f1","mode":"file","file":{"name":"clip.mp4","size":2048,"mime":"video/mp4"}}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "stream_accept");
+        assert_eq!(next_frame(&mut a.out).await["data"]["state"], "connecting");
+        a.m.on_relay_signal(json!({"kind":"offer","sessionId":"f1","sdp":"v=0 offer"}));
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "answer");
+        assert_eq!(next_frame(&mut a.out).await, json!({"type":"stream_stop","data":{"sessionId":"f1","reason":"done"}}));
+        wait_state(&a.m, Phase::Idle).await;
+
+        let log = a.backend.commands.lock().unwrap().clone();
+        let starts: Vec<&str> = log.iter().filter(|c| c.starts_with("start ")).map(|c| c.split('(').next().unwrap()).collect();
+        assert_eq!(starts, ["start Record", "start Meeting", "start File"], "{log:?}");
+        assert_eq!(
+            a.ui.0.lock().unwrap().iter().map(|s| s.split(' ').next().unwrap().to_string()).collect::<Vec<_>>(),
+            ["auto", "auto", "auto"]
+        );
+        // Still refused without being asked or approved: what this desktop cannot take.
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"pdf","mode":"file","file":{"name":"a.pdf","size":10,"mime":"application/pdf"}}));
+        loop {
+            let f = next_frame(&mut a.out).await;
+            if f["data"]["kind"] == "stream_reject" {
+                assert_eq!(f["data"], json!({"kind":"stream_reject","sessionId":"pdf","reason":"unsupported"}));
+                break;
+            }
+        }
+        assert_eq!(a.ui.0.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn auto_approved_requests_are_not_counted_as_prompts_and_a_second_one_is_still_busy() {
+        let mut a = auto_manager(true, true);
+        // More starts and stops in a minute than the dialog may be raised: all approved.
+        for i in 0..(crate::remote::stream::machine::MAX_PROMPTS + 3) {
+            let id = format!("s{i}");
+            a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":id}));
+            assert_eq!(next_frame(&mut a.out).await["data"], json!({"kind":"stream_accept","sessionId":id}), "request {i}");
+            if i == 0 {
+                // While one session is up, another request is busy, not a second session.
+                a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"second"}));
+                loop {
+                    let f = next_frame(&mut a.out).await;
+                    if f["data"]["kind"] == "stream_reject" {
+                        assert_eq!(f["data"], json!({"kind":"stream_reject","sessionId":"second","reason":"busy"}));
+                        break;
+                    }
+                }
+            }
+            a.m.stop(StopReason::User).await;
+            wait_state(&a.m, Phase::Idle).await;
+            while a.out.try_recv().is_ok() {}
+        }
+        let log = a.backend.commands.lock().unwrap().clone();
+        assert_eq!(log.iter().filter(|c| c.starts_with("start ")).count(), crate::remote::stream::machine::MAX_PROMPTS + 3);
+    }
+
+    #[tokio::test]
+    async fn with_auto_approve_off_the_dialog_is_shown_as_before() {
+        let mut a = auto_manager(true, false);
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"s1"}));
+        wait_state(&a.m, Phase::Requested).await;
+        assert_eq!(*a.ui.0.lock().unwrap(), vec!["ask s1".to_string()]);
+        assert!(a.out.try_recv().is_err(), "nothing is answered before the user decides");
+        assert!(a.backend.commands.lock().unwrap().is_empty());
+        a.m.accept("s1").await.unwrap();
+        assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "stream_accept");
+        wait_state(&a.m, Phase::Connecting).await;
+        a.m.stop(StopReason::User).await;
+        wait_state(&a.m, Phase::Idle).await;
+        while a.out.try_recv().is_ok() {}
+
+        // The switch is read per request: turned on, the next one needs no click; turned
+        // off again, the one after that is asked about.
+        a.switches.auto.store(true, Ordering::SeqCst);
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"s2"}));
+        assert_eq!(next_frame(&mut a.out).await["data"], json!({"kind":"stream_accept","sessionId":"s2"}));
+        a.m.stop(StopReason::User).await;
+        wait_state(&a.m, Phase::Idle).await;
+        a.switches.auto.store(false, Ordering::SeqCst);
+        a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"s3"}));
+        wait_state(&a.m, Phase::Requested).await;
+        assert_eq!(*a.ui.0.lock().unwrap(), vec!["ask s1".to_string(), "auto s2 Live".to_string(), "ask s3".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn without_a_linked_phone_a_request_is_refused_whatever_the_setting() {
+        for auto in [true, false] {
+            let mut a = auto_manager(false, auto);
+            for mode in ["live", "record", "meeting"] {
+                a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":mode,"mode":mode}));
+                assert_eq!(next_frame(&mut a.out).await["data"], json!({"kind":"stream_reject","sessionId":mode,"reason":"declined"}), "auto={auto}");
+                assert_eq!(a.m.status().state, Phase::Idle);
+            }
+            // Nothing was started, nothing was shown (so nothing to dismiss either).
+            assert!(a.backend.commands.lock().unwrap().is_empty());
+            assert!(a.ui.0.lock().unwrap().is_empty(), "{:?}", a.ui.0.lock().unwrap());
+            let states = a.states.lock().unwrap().clone();
+            assert!(!states.iter().any(|s| matches!(s, Phase::Requested | Phase::Connecting | Phase::Live)), "{states:?}");
+            // Linked again: the very next request is taken (no cooldown was started).
+            a.switches.linked.store(true, Ordering::SeqCst);
+            a.m.on_relay_signal(json!({"kind":"stream_request","sessionId":"again"}));
+            if auto {
+                assert_eq!(next_frame(&mut a.out).await["data"]["kind"], "stream_accept");
+            } else {
+                wait_state(&a.m, Phase::Requested).await;
+            }
+        }
     }
 }

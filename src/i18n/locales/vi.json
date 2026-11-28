@@ -154,6 +154,11 @@
       "meet": "Google Meet",
       "generic": "video"
     },
+    "autoApprove": {
+      "label": "Tự động chấp thuận yêu cầu từ điện thoại đã liên kết của tôi",
+      "desc": "Điện thoại đã liên kết có thể bật camera, quay một vòng lặp, gửi video hoặc theo dõi cuộc họp mà bạn không cần nhấp Chấp nhận ở đây. Trong lúc đó sẽ có một biểu ngữ kèm nút Dừng.",
+      "meetingHint": "Khi một cuộc họp bắt đầu trên máy tính này, điện thoại sẽ tự theo dõi cuộc họp nếu CamLooper Remote đang mở trên điện thoại."
+    },
     "autoJoin": {
       "label": "Tự động tham gia cuộc họp",
       "desc": "Mở cuộc họp trong một cửa sổ {{browser}} riêng do CamLooper điều khiển, cho phép camera và micrô rồi bấm Tham gia thay bạn.",
@@ -197,6 +202,7 @@
     "expired": "Yêu cầu đó đã hết hạn. Hãy nhấn \"Start streaming\" trên điện thoại một lần nữa.",
     "offline": "CamLooper hiện không kết nối với dịch vụ điện thoại. Hãy thử lại sau giây lát.",
     "stoppedByPhone": "Điện thoại đã dừng phát trực tiếp.",
+    "autoApproved": "{{phone}} đã được chấp thuận tự động. Bạn có thể tắt tính năng này trong mục Điều khiển từ điện thoại.",
     "stopFailed": "Không thể dừng camera điện thoại. Hãy thử lại hoặc thoát CamLooper.",
     "controlsLocked": "Điện thoại của bạn đang dùng camera CamLooper. Hãy dừng camera điện thoại để dùng các điều khiển này.",
     "file": {

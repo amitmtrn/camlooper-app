@@ -154,6 +154,11 @@
       "meet": "Google Meet",
       "generic": "vidéo"
     },
+    "autoApprove": {
+      "label": "Approuver automatiquement les demandes de mon téléphone associé",
+      "desc": "Votre téléphone associé peut démarrer sa caméra, enregistrer une boucle, envoyer une vidéo ou suivre la réunion sans que vous cliquiez sur Accepter ici. Une bannière avec un bouton Arrêter reste affichée pendant ce temps.",
+      "meetingHint": "Quand une réunion commence sur cet ordinateur, votre téléphone se met à la suivre de lui-même si CamLooper Remote y est ouvert."
+    },
     "autoJoin": {
       "label": "Rejoindre les réunions automatiquement",
       "desc": "Ouvre la réunion dans une fenêtre {{browser}} séparée contrôlée par CamLooper, autorise la caméra et le micro et clique sur Participer à votre place.",
@@ -197,6 +202,7 @@
     "expired": "Cette demande a déjà expiré. Touchez à nouveau « Start streaming » sur votre téléphone.",
     "offline": "CamLooper n'est pas connecté au service du téléphone pour le moment. Réessayez dans un instant.",
     "stoppedByPhone": "Le téléphone a arrêté la diffusion.",
+    "autoApproved": "{{phone}} a été approuvé automatiquement. Vous pouvez désactiver cela dans Télécommande mobile.",
     "stopFailed": "Impossible d'arrêter la caméra du téléphone. Réessayez ou quittez CamLooper.",
     "controlsLocked": "Votre téléphone utilise la caméra CamLooper. Arrêtez la caméra du téléphone pour utiliser ces commandes.",
     "file": {

@@ -43,7 +43,7 @@ import { useWelcomePopup } from "./hooks/use-welcome-popup";
 import { useWindowShown } from "./hooks/use-window-shown";
 import { useRemote, useRemoteCommands, type OpenMeetingCommand } from "./hooks/use-remote";
 import { RemoteCard, type RemoteCardHandle } from "./components/RemoteCard";
-import { usePhoneStream, cameraBusy, isolate, requestKey, type LoadedVideo } from "./hooks/use-phone-stream";
+import { usePhoneStream, useAutoApprove, cameraBusy, isolate, requestKey, type LoadedVideo } from "./hooks/use-phone-stream";
 import { PhoneStreamBanner, PhoneStreamDialog } from "./components/PhoneStream";
 import { useMeeting, useMeetingStatus } from "@/hooks/use-meeting";
 import { Stepper } from "./components/flow/Stepper";
@@ -292,6 +292,9 @@ function CamLooper() {
                 : 'phoneStream.stoppedByPhone',
         ),
       ),
+    // Nobody was asked: say so once, next to the banner that carries the Stop button.
+    onAutoApproved: (deviceName) =>
+      toast(t('phoneStream.autoApproved', { phone: isolate(deviceName || t('phoneStream.yourPhone')) })),
     onStopFailed: () => toast.error(t('phoneStream.stopFailed')),
     onPhoneVideoLoaded: (video, playing) => void showPhoneVideo(video, playing),
     onLoopChanged: (playing) => void followPhoneLoop(playing),
@@ -306,6 +309,7 @@ function CamLooper() {
   // A phone asking to stream raises the window; that must not also open the welcome page in
   // a browser (which would take the focus away from the question) or count as an app open
   // for the ad. Both wait until the request is answered.
+  const { autoApprove, setAutoApprove } = useAutoApprove();
   const phoneRequestPending = phoneStream.request !== null;
   useWelcomePopup(windowShown && !phoneRequestPending);
   const [adAllowed, setAdAllowed] = useState(false);
@@ -1800,6 +1804,8 @@ function CamLooper() {
                 onLink={remote.link}
                 onUnlink={remote.unlink}
                 onToggleAutostart={remote.setAutostart}
+                autoApprove={autoApprove}
+                onToggleAutoApprove={setAutoApprove}
                 meeting={{ browserName: meeting.browser.name, autoJoin: meeting.autoJoin, displayName: meeting.displayName }}
                 onToggleAutoJoin={meeting.setAutoJoin}
                 onChangeDisplayName={meeting.setDisplayName}

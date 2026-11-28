@@ -154,6 +154,11 @@
       "meet": "Google Meet",
       "generic": "视频"
     },
+    "autoApprove": {
+      "label": "自动批准来自已关联手机的请求",
+      "desc": "已关联的手机无需你在此处点击“接受”，即可启动摄像头、录制循环、发送视频或观看会议。进行期间会显示带有“停止”按钮的横幅。",
+      "meetingHint": "当这台电脑上开始会议时，如果手机上打开了 CamLooper Remote，手机会自动开始观看会议。"
+    },
     "autoJoin": {
       "label": "自动加入会议",
       "desc": "在 CamLooper 控制的独立 {{browser}} 窗口中打开会议，允许摄像头和麦克风，并替您点击“加入”。",
@@ -197,6 +202,7 @@
     "expired": "该请求已过期。请在手机上再次点按“Start streaming”。",
     "offline": "CamLooper 目前未连接到手机服务。请稍后再试。",
     "stoppedByPhone": "手机已停止推流。",
+    "autoApproved": "已自动批准 {{phone}}。你可以在“手机遥控”中关闭此功能。",
     "stopFailed": "无法停止手机摄像头。请重试，或退出 CamLooper。",
     "controlsLocked": "你的手机正在使用 CamLooper 摄像头。停止手机摄像头后才能使用这些控件。",
     "file": {

@@ -9,7 +9,7 @@
      on *.trycloudflare.com ('self' does not cover wss: in every browser, hence the explicit host).
      script-src hash = the inline script element; dev/update-csp.mjs recomputes it, dev/selftest.mjs checks it.
      frame-ancestors is ignored in <meta>: production must send it (or X-Frame-Options) as a header. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-BopECj54Bidkea6u66zHyUvGO6C8Cj8iqG14OO6RYXM='; style-src 'unsafe-inline'; connect-src 'self' https://api.camlooper.com wss://api.camlooper.com wss://*.trycloudflare.com; media-src mediastream: blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RHu4YdRWyPtVOY/cQIyjBaEs4j4+5UarZUJ1gLwJYB4='; style-src 'unsafe-inline'; connect-src 'self' https://api.camlooper.com wss://api.camlooper.com wss://*.trycloudflare.com; media-src mediastream: blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="robots" content="noindex">
 <title>CamLooper Remote</title>
 <style>
@@ -1246,6 +1246,7 @@ const clock = (ms) => { const sec = Math.max(0, Math.floor(ms / 1000)); return `
 
 async function onSignal(d) {
   if (d.kind === "hello_ok") { onHelloOk(d); return; } // not tied to a session
+  if (d.kind === "meeting_invite") { onMeetingInvite(); return; } // not tied to a session
   if (take && d.sessionId === take.id) { if (d.kind === "loop_status") onLoopStatus(d); onTakeSignal(d); return; }
   if (d.kind === "loop_status") { onLoopStatus(d); return; } // not tied to a session
   const s = session;
@@ -1748,6 +1749,22 @@ function meetingUi(on) {
   $("captionsText").textContent = on ? STRINGS.capLater : "";
   const v = $("preview");
   if (on) v.classList.remove("mirror"); else v.muted = true; // the camera preview never plays sound
+}
+
+// The computer noticed a meeting starting there and asks this phone to watch it
+// (meeting_invite; it only does so while it approves this phone's requests automatically).
+// The same as tapping Watch the meeting and Start, when the phone is free: never in the
+// middle of a stream, a take or a video being sent, and not while the page is in the
+// background (nothing may start playing there). A hidden invite is kept and started
+// when the page is visible again, so opening CamLooper Remote during a meeting is enough.
+let pendingMeetingInvite = false;
+function onMeetingInvite() {
+  const free = !starting && !take && !fileSession() && !(session && !session.ended);
+  dlog("<- signal meeting_invite", { free, hidden: document.hidden, pending: pendingMeetingInvite });
+  if (!free || !pair || !pair.linked) { pendingMeetingInvite = false; return; }
+  if (document.hidden) { pendingMeetingInvite = true; return; }
+  pendingMeetingInvite = false;
+  startMeeting();
 }
 
 async function startMeeting() {
@@ -2257,6 +2274,7 @@ document.addEventListener("visibilitychange", () => {
       if (vt && vt.readyState === "ended") onVideoEnded(session, vt);
       if (session.meeting && session.pc) playMeeting(session); // Android may have paused it
     }
+    if (pendingMeetingInvite) onMeetingInvite();
     if (pair && !ws && !wsStopped && !wsReplaced) { wsAttempt = 0; connectWs(); }
     else if (hello.state === "old" && desk.known && desk.online) sayHello(); // updated meanwhile?
   } else if (streaming && !session.meeting) {

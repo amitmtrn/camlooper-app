@@ -47,6 +47,10 @@ pub struct MeetingStatus {
 }
 
 pub(crate) fn emit_status(app: &AppHandle, provider: &str, phase: &'static str, detail: Option<String>) {
+    // In the meeting: the linked phone may start watching it (see remote/stream/meeting_watch.rs).
+    if phase == "joined" {
+        crate::remote::stream::commands::note_meeting_joined();
+    }
     let _ = app.emit(
         "meeting://status",
         MeetingStatus { provider: provider.to_string(), phase, detail },

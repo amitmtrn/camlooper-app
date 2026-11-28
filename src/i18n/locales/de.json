@@ -154,6 +154,11 @@
       "meet": "Google Meet",
       "generic": "Video"
     },
+    "autoApprove": {
+      "label": "Anfragen von meinem verknüpften Handy automatisch annehmen",
+      "desc": "Dein verknüpftes Handy kann seine Kamera starten, einen Loop aufnehmen, ein Video senden oder das Meeting mitverfolgen, ohne dass du hier auf Annehmen klickst. Solange das läuft, wird ein Banner mit einer Stopp-Schaltfläche angezeigt.",
+      "meetingHint": "Wenn auf diesem Computer ein Meeting beginnt, verfolgt dein Handy es von selbst mit, sofern CamLooper Remote darauf geöffnet ist."
+    },
     "autoJoin": {
       "label": "Meetings automatisch beitreten",
       "desc": "Öffnet das Meeting in einem separaten {{browser}}-Fenster, das CamLooper steuert, erlaubt Kamera und Mikrofon und klickt für dich auf „Teilnehmen“.",
@@ -197,6 +202,7 @@
     "expired": "Diese Anfrage ist bereits abgelaufen. Tippe auf deinem Handy erneut auf „Start streaming“.",
     "offline": "CamLooper ist gerade nicht mit dem Handy-Dienst verbunden. Versuche es gleich noch einmal.",
     "stoppedByPhone": "Das Handy hat das Streaming beendet.",
+    "autoApproved": "{{phone}} wurde automatisch angenommen. Du kannst das unter „Handy-Fernbedienung“ ausschalten.",
     "stopFailed": "Die Handykamera konnte nicht gestoppt werden. Versuche es noch einmal oder beende CamLooper.",
     "controlsLocked": "Dein Handy verwendet gerade die CamLooper-Kamera. Stoppe die Handykamera, um diese Steuerelemente zu verwenden.",
     "file": {

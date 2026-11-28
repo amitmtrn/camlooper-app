@@ -23,6 +23,8 @@
 //! * [`meeting`] — phase 5: the other direction. A meeting session sends what this computer
 //!   plays and a picked window to the phone (ffmpeg encodes, str0m sends); [`capture`] is
 //!   where that media comes from, per platform (Linux so far).
+//! * [`meeting_watch`] — notices a meeting on this computer (a meeting app recording from a
+//!   microphone) and asks the linked phone to start watching it.
 //! * [`handoff`] — the app's camera handoff (pause the video loop, start the camera).
 //! * [`commands`] — Tauri glue: the global manager, events and commands for the UI.
 //!
@@ -38,6 +40,7 @@ pub mod machine;
 pub mod manager;
 pub mod media;
 pub mod meeting;
+pub mod meeting_watch;
 pub mod record;
 pub mod rtc;
 pub mod runner;
@@ -47,7 +50,7 @@ pub use handoff::phone_owns_camera;
 pub use file_receive::{FileDeps, LoopPlayer, LoopState, PhoneVideoStore, PlayError, PlayRequest, Played};
 pub use machine::{FilePhase, FileStatus, Phase, StreamRequest, StreamStatus};
 pub use meeting::{FixtureSource, MeetingSource};
-pub use manager::{ChannelDecisions, DecisionEvent, DecisionSink, LoopDeps, SessionBackend, StreamManager};
+pub use manager::{AlwaysAsk, Approval, ApprovalPolicy, ChannelDecisions, DecisionEvent, DecisionSink, LoopDeps, SessionBackend, StreamManager};
 pub use runner::{CameraControl, CameraTarget, Cancel, FixedCamera, IceSource, NoStun, SessionDeps, SessionKind};
 pub use signal::{RecordPhase, RecordStatus};
 
